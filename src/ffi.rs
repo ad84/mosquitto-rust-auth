@@ -1,0 +1,96 @@
+use libc::{c_char, c_int, c_void};
+
+// These types mirror the C shim ABI exactly. They stay intentionally minimal so
+// the rest of the crate can convert into safer Rust-owned representations.
+#[allow(non_camel_case_types)]
+#[repr(C)]
+pub struct mosquitto_opt {
+    pub key: *const c_char,
+    pub value: *const c_char,
+}
+
+#[allow(non_camel_case_types)]
+pub type rust_auth_log_callback_fn =
+    Option<unsafe extern "C" fn(level: c_int, message: *const c_char, userdata: *mut c_void)>;
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+// Opaque token passed back to C. Only Rust ever knows the concrete layout.
+pub struct rust_auth_core_handle {
+    _private: [u8; 0],
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
+// Ordering matters because the core treats lower numeric values as higher-severity logs.
+pub enum rust_auth_log_level {
+    RUST_AUTH_LOG_LEVEL_ERROR = 0,
+    RUST_AUTH_LOG_LEVEL_WARNING = 1,
+    RUST_AUTH_LOG_LEVEL_INFO = 2,
+    RUST_AUTH_LOG_LEVEL_DEBUG = 3,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+// These values intentionally align with the legacy plugin's grant/reject/error tri-state.
+pub enum rust_auth_auth_result {
+    RUST_AUTH_AUTH_RESULT_REJECTED = 0,
+    RUST_AUTH_AUTH_RESULT_GRANTED = 1,
+    RUST_AUTH_AUTH_RESULT_ERROR = 2,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+// Raw configuration snapshot passed from the C shim during startup.
+pub struct rust_auth_core_config {
+    pub plugin_name: *const c_char,
+    pub plugin_api_version: u32,
+    pub broker_version: *const c_char,
+    pub options: *const mosquitto_opt,
+    pub option_count: c_int,
+    pub http_timeout_ms: c_int,
+    pub shutdown_timeout_ms: c_int,
+    pub auth_cache_seconds: c_int,
+    pub acl_cache_seconds: c_int,
+    pub auth_jitter_seconds: c_int,
+    pub acl_jitter_seconds: c_int,
+    pub cache_sweep_minutes: c_int,
+    pub cache_enabled: bool,
+    pub cache_refresh: bool,
+    pub cache_reset: bool,
+    pub log_level: rust_auth_log_level,
+    pub log_to_broker: bool,
+    pub log_to_stderr: bool,
+    pub log_callback: rust_auth_log_callback_fn,
+    pub log_callback_userdata: *mut c_void,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+// Username/password auth callback payload.
+pub struct rust_auth_auth_user_request {
+    pub username: *const c_char,
+    pub password: *const c_char,
+    pub client_id: *const c_char,
+}
+
+#[allow(non_camel_case_types)]
+#[repr(C)]
+// ACL callback payload. `access` uses Mosquitto's integer constants.
+pub struct rust_auth_auth_acl_request {
+    pub username: *const c_char,
+    pub client_id: *const c_char,
+    pub topic: *const c_char,
+    pub access: c_int,
+}
+
+pub const MOSQ_ERR_SUCCESS: c_int = 0;
+pub const MOSQ_ERR_INVAL: c_int = 3;
+
+// Minimal subset of broker log levels needed by the shim callback.
+pub const MOSQ_LOG_INFO: c_int = 0x01;
+pub const MOSQ_LOG_WARNING: c_int = 0x04;
+pub const MOSQ_LOG_ERR: c_int = 0x08;
+pub const MOSQ_LOG_DEBUG: c_int = 0x10;

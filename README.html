@@ -1,0 +1,410 @@
+<!DOCTYPE html><html><head>
+      <title>README</title>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      
+      <link rel="stylesheet" href="file:////wsl.localhost/Ubuntu-24.04/home/adam/.vscode-server/extensions/shd101wyy.markdown-preview-enhanced-0.8.22/crossnote/dependencies/katex/katex.min.css">
+      
+      
+      
+      
+      
+      <style>
+      code[class*=language-],pre[class*=language-]{color:#333;background:0 0;font-family:Consolas,"Liberation Mono",Menlo,Courier,monospace;text-align:left;white-space:pre;word-spacing:normal;word-break:normal;word-wrap:normal;line-height:1.4;-moz-tab-size:8;-o-tab-size:8;tab-size:8;-webkit-hyphens:none;-moz-hyphens:none;-ms-hyphens:none;hyphens:none}pre[class*=language-]{padding:.8em;overflow:auto;border-radius:3px;background:#f5f5f5}:not(pre)>code[class*=language-]{padding:.1em;border-radius:.3em;white-space:normal;background:#f5f5f5}.token.blockquote,.token.comment{color:#969896}.token.cdata{color:#183691}.token.doctype,.token.macro.property,.token.punctuation,.token.variable{color:#333}.token.builtin,.token.important,.token.keyword,.token.operator,.token.rule{color:#a71d5d}.token.attr-value,.token.regex,.token.string,.token.url{color:#183691}.token.atrule,.token.boolean,.token.code,.token.command,.token.constant,.token.entity,.token.number,.token.property,.token.symbol{color:#0086b3}.token.prolog,.token.selector,.token.tag{color:#63a35c}.token.attr-name,.token.class,.token.class-name,.token.function,.token.id,.token.namespace,.token.pseudo-class,.token.pseudo-element,.token.url-reference .token.variable{color:#795da3}.token.entity{cursor:help}.token.title,.token.title .token.punctuation{font-weight:700;color:#1d3e81}.token.list{color:#ed6a43}.token.inserted{background-color:#eaffea;color:#55a532}.token.deleted{background-color:#ffecec;color:#bd2c00}.token.bold{font-weight:700}.token.italic{font-style:italic}.language-json .token.property{color:#183691}.language-markup .token.tag .token.punctuation{color:#333}.language-css .token.function,code.language-css{color:#0086b3}.language-yaml .token.atrule{color:#63a35c}code.language-yaml{color:#183691}.language-ruby .token.function{color:#333}.language-markdown .token.url{color:#795da3}.language-makefile .token.symbol{color:#795da3}.language-makefile .token.variable{color:#183691}.language-makefile .token.builtin{color:#0086b3}.language-bash .token.keyword{color:#0086b3}pre[data-line]{position:relative;padding:1em 0 1em 3em}pre[data-line] .line-highlight-wrapper{position:absolute;top:0;left:0;background-color:transparent;display:block;width:100%}pre[data-line] .line-highlight{position:absolute;left:0;right:0;padding:inherit 0;margin-top:1em;background:hsla(24,20%,50%,.08);background:linear-gradient(to right,hsla(24,20%,50%,.1) 70%,hsla(24,20%,50%,0));pointer-events:none;line-height:inherit;white-space:pre}pre[data-line] .line-highlight:before,pre[data-line] .line-highlight[data-end]:after{content:attr(data-start);position:absolute;top:.4em;left:.6em;min-width:1em;padding:0 .5em;background-color:hsla(24,20%,50%,.4);color:#f4f1ef;font:bold 65%/1.5 sans-serif;text-align:center;vertical-align:.3em;border-radius:999px;text-shadow:none;box-shadow:0 1px #fff}pre[data-line] .line-highlight[data-end]:after{content:attr(data-end);top:auto;bottom:.4em}html body{font-family:'Helvetica Neue',Helvetica,'Segoe UI',Arial,freesans,sans-serif;font-size:16px;line-height:1.6;color:#333;background-color:#fff;overflow:initial;box-sizing:border-box;word-wrap:break-word}html body>:first-child{margin-top:0}html body h1,html body h2,html body h3,html body h4,html body h5,html body h6{line-height:1.2;margin-top:1em;margin-bottom:16px;color:#000}html body h1{font-size:2.25em;font-weight:300;padding-bottom:.3em}html body h2{font-size:1.75em;font-weight:400;padding-bottom:.3em}html body h3{font-size:1.5em;font-weight:500}html body h4{font-size:1.25em;font-weight:600}html body h5{font-size:1.1em;font-weight:600}html body h6{font-size:1em;font-weight:600}html body h1,html body h2,html body h3,html body h4,html body h5{font-weight:600}html body h5{font-size:1em}html body h6{color:#5c5c5c}html body strong{color:#000}html body del{color:#5c5c5c}html body a:not([href]){color:inherit;text-decoration:none}html body a{color:#08c;text-decoration:none}html body a:hover{color:#00a3f5;text-decoration:none}html body img{max-width:100%}html body>p{margin-top:0;margin-bottom:16px;word-wrap:break-word}html body>ol,html body>ul{margin-bottom:16px}html body ol,html body ul{padding-left:2em}html body ol.no-list,html body ul.no-list{padding:0;list-style-type:none}html body ol ol,html body ol ul,html body ul ol,html body ul ul{margin-top:0;margin-bottom:0}html body li{margin-bottom:0}html body li.task-list-item{list-style:none}html body li>p{margin-top:0;margin-bottom:0}html body .task-list-item-checkbox{margin:0 .2em .25em -1.8em;vertical-align:middle}html body .task-list-item-checkbox:hover{cursor:pointer}html body blockquote{margin:16px 0;font-size:inherit;padding:0 15px;color:#5c5c5c;background-color:#f0f0f0;border-left:4px solid #d6d6d6}html body blockquote>:first-child{margin-top:0}html body blockquote>:last-child{margin-bottom:0}html body hr{height:4px;margin:32px 0;background-color:#d6d6d6;border:0 none}html body table{margin:10px 0 15px 0;border-collapse:collapse;border-spacing:0;display:block;width:100%;overflow:auto;word-break:normal;word-break:keep-all}html body table th{font-weight:700;color:#000}html body table td,html body table th{border:1px solid #d6d6d6;padding:6px 13px}html body dl{padding:0}html body dl dt{padding:0;margin-top:16px;font-size:1em;font-style:italic;font-weight:700}html body dl dd{padding:0 16px;margin-bottom:16px}html body code{font-family:Menlo,Monaco,Consolas,'Courier New',monospace;font-size:.85em;color:#000;background-color:#f0f0f0;border-radius:3px;padding:.2em 0}html body code::after,html body code::before{letter-spacing:-.2em;content:'\00a0'}html body pre>code{padding:0;margin:0;word-break:normal;white-space:pre;background:0 0;border:0}html body .highlight{margin-bottom:16px}html body .highlight pre,html body pre{padding:1em;overflow:auto;line-height:1.45;border:#d6d6d6;border-radius:3px}html body .highlight pre{margin-bottom:0;word-break:normal}html body pre code,html body pre tt{display:inline;max-width:initial;padding:0;margin:0;overflow:initial;line-height:inherit;word-wrap:normal;background-color:transparent;border:0}html body pre code:after,html body pre code:before,html body pre tt:after,html body pre tt:before{content:normal}html body blockquote,html body dl,html body ol,html body p,html body pre,html body ul{margin-top:0;margin-bottom:16px}html body kbd{color:#000;border:1px solid #d6d6d6;border-bottom:2px solid #c7c7c7;padding:2px 4px;background-color:#f0f0f0;border-radius:3px}@media print{html body{background-color:#fff}html body h1,html body h2,html body h3,html body h4,html body h5,html body h6{color:#000;page-break-after:avoid}html body blockquote{color:#5c5c5c}html body pre{page-break-inside:avoid}html body table{display:table}html body img{display:block;max-width:100%;max-height:100%}html body code,html body pre{word-wrap:break-word;white-space:pre}}.markdown-preview{width:100%;height:100%;box-sizing:border-box}.markdown-preview ul{list-style:disc}.markdown-preview ul ul{list-style:circle}.markdown-preview ul ul ul{list-style:square}.markdown-preview ol{list-style:decimal}.markdown-preview ol ol,.markdown-preview ul ol{list-style-type:lower-roman}.markdown-preview ol ol ol,.markdown-preview ol ul ol,.markdown-preview ul ol ol,.markdown-preview ul ul ol{list-style-type:lower-alpha}.markdown-preview .newpage,.markdown-preview .pagebreak{page-break-before:always}.markdown-preview pre.line-numbers{position:relative;padding-left:3.8em;counter-reset:linenumber}.markdown-preview pre.line-numbers>code{position:relative}.markdown-preview pre.line-numbers .line-numbers-rows{position:absolute;pointer-events:none;top:1em;font-size:100%;left:0;width:3em;letter-spacing:-1px;border-right:1px solid #999;-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;user-select:none}.markdown-preview pre.line-numbers .line-numbers-rows>span{pointer-events:none;display:block;counter-increment:linenumber}.markdown-preview pre.line-numbers .line-numbers-rows>span:before{content:counter(linenumber);color:#999;display:block;padding-right:.8em;text-align:right}.markdown-preview .mathjax-exps .MathJax_Display{text-align:center!important}.markdown-preview:not([data-for=preview]) .code-chunk .code-chunk-btn-group{display:none}.markdown-preview:not([data-for=preview]) .code-chunk .status{display:none}.markdown-preview:not([data-for=preview]) .code-chunk .output-div{margin-bottom:16px}.markdown-preview .md-toc{padding:0}.markdown-preview .md-toc .md-toc-link-wrapper .md-toc-link{display:inline;padding:.25rem 0}.markdown-preview .md-toc .md-toc-link-wrapper .md-toc-link div,.markdown-preview .md-toc .md-toc-link-wrapper .md-toc-link p{display:inline}.markdown-preview .md-toc .md-toc-link-wrapper.highlighted .md-toc-link{font-weight:800}.scrollbar-style::-webkit-scrollbar{width:8px}.scrollbar-style::-webkit-scrollbar-track{border-radius:10px;background-color:transparent}.scrollbar-style::-webkit-scrollbar-thumb{border-radius:5px;background-color:rgba(150,150,150,.66);border:4px solid rgba(150,150,150,.66);background-clip:content-box}html body[for=html-export]:not([data-presentation-mode]){position:relative;width:100%;height:100%;top:0;left:0;margin:0;padding:0;overflow:auto}html body[for=html-export]:not([data-presentation-mode]) .markdown-preview{position:relative;top:0;min-height:100vh}@media screen and (min-width:914px){html body[for=html-export]:not([data-presentation-mode]) .markdown-preview{padding:2em calc(50% - 457px + 2em)}}@media screen and (max-width:914px){html body[for=html-export]:not([data-presentation-mode]) .markdown-preview{padding:2em}}@media screen and (max-width:450px){html body[for=html-export]:not([data-presentation-mode]) .markdown-preview{font-size:14px!important;padding:1em}}@media print{html body[for=html-export]:not([data-presentation-mode]) #sidebar-toc-btn{display:none}}html body[for=html-export]:not([data-presentation-mode]) #sidebar-toc-btn{position:fixed;bottom:8px;left:8px;font-size:28px;cursor:pointer;color:inherit;z-index:99;width:32px;text-align:center;opacity:.4}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] #sidebar-toc-btn{opacity:1}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc{position:fixed;top:0;left:0;width:300px;height:100%;padding:32px 0 48px 0;font-size:14px;box-shadow:0 0 4px rgba(150,150,150,.33);box-sizing:border-box;overflow:auto;background-color:inherit}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc::-webkit-scrollbar{width:8px}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc::-webkit-scrollbar-track{border-radius:10px;background-color:transparent}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc::-webkit-scrollbar-thumb{border-radius:5px;background-color:rgba(150,150,150,.66);border:4px solid rgba(150,150,150,.66);background-clip:content-box}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc a{text-decoration:none}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc .md-toc{padding:0 16px}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc .md-toc .md-toc-link-wrapper .md-toc-link{display:inline;padding:.25rem 0}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc .md-toc .md-toc-link-wrapper .md-toc-link div,html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc .md-toc .md-toc-link-wrapper .md-toc-link p{display:inline}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .md-sidebar-toc .md-toc .md-toc-link-wrapper.highlighted .md-toc-link{font-weight:800}html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .markdown-preview{left:300px;width:calc(100% - 300px);padding:2em calc(50% - 457px - 300px / 2);margin:0;box-sizing:border-box}@media screen and (max-width:1274px){html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .markdown-preview{padding:2em}}@media screen and (max-width:450px){html body[for=html-export]:not([data-presentation-mode])[html-show-sidebar-toc] .markdown-preview{width:100%}}html body[for=html-export]:not([data-presentation-mode]):not([html-show-sidebar-toc]) .markdown-preview{left:50%;transform:translateX(-50%)}html body[for=html-export]:not([data-presentation-mode]):not([html-show-sidebar-toc]) .md-sidebar-toc{display:none}
+/* Please visit the URL below for more information: */
+/*   https://shd101wyy.github.io/markdown-preview-enhanced/#/customize-css */
+
+      </style>
+      <script type="text/javascript">
+  document.addEventListener("DOMContentLoaded", function () {
+    // your code here
+  });
+</script>
+    </head>
+    <body for="html-export">
+      <div class="crossnote markdown-preview  ">
+      
+<h1 id="mosquitto-rust-auth">mosquitto-rust-auth </h1>
+<p>Self-contained experimental Mosquitto auth plugin path with:</p>
+<ul>
+<li>C shim that keeps the Mosquitto v5 plugin ABI boundary.</li>
+<li>Rust core and backend implementations for <code>files</code>, <code>http</code>, and forward-only remote <code>jwt</code>.</li>
+<li>In-memory auth and ACL decision cache.</li>
+<li>Official Mosquitto-based broker image output in this folder.</li>
+</ul>
+<h2 id="build">Build </h2>
+<pre data-role="codeBlock" data-info="sh" class="language-bash sh"><code><span class="token function">cargo</span> build
+<span class="token function">cargo</span> <span class="token builtin class-name">test</span>
+<span class="token function">make</span> audit-rust-auth
+</code></pre><p><code>make audit-rust-auth</code> runs the repeatable Rust-focused static audit from the repository root. It inventories <code>unsafe</code> usage and fails if it detects command execution, shell invocation, eval-like runtimes, or dynamic loading patterns in this crate.</p>
+<h2 id="docker-image">Docker Image </h2>
+<p>Build from this folder:</p>
+<pre data-role="codeBlock" data-info="sh" class="language-bash sh"><code><span class="token function">docker</span> build <span class="token parameter variable">-t</span> mosquitto-rust-auth:dev <span class="token builtin class-name">.</span>
+</code></pre><p>Run:</p>
+<pre data-role="codeBlock" data-info="sh" class="language-bash sh"><code><span class="token function">docker</span> run <span class="token parameter variable">--rm</span> <span class="token parameter variable">-p</span> <span class="token number">1883</span>:1883 mosquitto-rust-auth:dev
+</code></pre><p>That default image is only the broker plus plugin binary, with the shipped default config rooted at <code>/mosquitto/config</code>. If you want to replace the broker configuration, mount your own config directory over <code>/mosquitto/config</code>.</p>
+<p>For the self-contained files-backend proof image used by test flows, build the dedicated test Dockerfile:</p>
+<pre data-role="codeBlock" data-info="sh" class="language-bash sh"><code><span class="token function">docker</span> build <span class="token parameter variable">-f</span> docker-tests/Dockerfile.tests <span class="token parameter variable">-t</span> mosquitto-rust-auth-files-test:dev <span class="token builtin class-name">.</span>
+</code></pre><p>The files test target includes a default files-backend config:</p>
+<ul>
+<li>user: <code>test_user</code></li>
+<li>password: <code>test_password</code></li>
+<li>read allow: <code>test/topic</code></li>
+<li>explicit deny: <code>denied/topic</code></li>
+</ul>
+<p>The local compose harness and test Dockerfiles live under <code>docker-tests/</code> so the repository root stays focused on the main broker build and future example paths.</p>
+<h2 id="docker-test-matrix">Docker Test Matrix </h2>
+<p>The nested compose harness now covers these local scenarios:</p>
+<ul>
+<li><code>plain</code>: files backend over plain MQTT.</li>
+<li><code>broker-mqtt-tls</code>: files backend with MQTT over TLS on port <code>8883</code>.</li>
+<li><code>broker-mtls-acl</code>: files backend in ACL-only registration mode with broker mTLS client auth on port <code>8883</code>.</li>
+<li><code>broker-wss</code>: files backend with secure WebSockets on port <code>8884</code>.</li>
+<li><code>http-plain</code>: native HTTP backend against a self-contained local backend fixture.</li>
+<li><code>jwt-plain</code>: remote JWT backend against the same local backend fixture.</li>
+</ul>
+<p>Run one scenario:</p>
+<pre data-role="codeBlock" data-info="sh" class="language-bash sh"><code><span class="token function">bash</span> docker-tests/run-scenario.sh plain
+</code></pre><p>Run the whole local matrix:</p>
+<pre data-role="codeBlock" data-info="sh" class="language-bash sh"><code><span class="token function">bash</span> docker-tests/run-scenario.sh all
+</code></pre><p>The compose runner generates temporary broker TLS materials automatically for the secure broker scenarios.</p>
+<h2 id="current-scope">Current Scope </h2>
+<p>Implemented:</p>
+<ul>
+<li>Lifecycle boundary and ABI bridge (<code>rust_auth_*</code>).</li>
+<li>Native <code>files</code> backend with bcrypt/argon2id password verification and ACL topic matching.</li>
+<li>Native <code>http</code> backend request/response parity modes (<code>status</code>, <code>text</code>, <code>json</code>; <code>json</code>/<code>form</code>; <code>POST</code>/<code>PUT</code>/<code>GET</code>).</li>
+<li>Remote <code>jwt</code> forward-only mode with bearer forwarding to remote HTTP endpoints.</li>
+<li>In-memory cache with TTL, jitter, refresh-on-hit, and lazy sweep.</li>
+</ul>
+<p>Pending for full parity:</p>
+<ul>
+<li>Cache sweeper thread parity with the legacy C++ lifecycle path.</li>
+<li>Backend TLS and backend mTLS compose scenarios for the HTTP and JWT paths.</li>
+<li>Arm64 scenario wrappers that mirror the expanded local docker test matrix.</li>
+</ul>
+<h2 id="supported-options">Supported Options </h2>
+<p>Mosquitto plugin options in <code>mosquitto.conf</code> use the <code>auth_opt_</code> prefix. The names below are the exact suffixes accepted by this crate, so <code>backends</code> is configured as <code>auth_opt_backends</code>, <code>cache</code> as <code>auth_opt_cache</code>, and <code>rust_auth_register</code> as <code>auth_opt_rust_auth_register</code>.</p>
+<p>Preferred names are listed below. For cache, log, and backend-specific settings, the Rust core also accepts <code>rust_auth_</code>-prefixed compatibility aliases such as <code>auth_opt_rust_auth_http_host</code>, but the unprefixed form wins when both are present. <code>backends</code> must be <code>auth_opt_backends</code>, and the explicit runtime override keys remain <code>auth_opt_rust_auth_register</code>, <code>auth_opt_rust_auth_http_timeout_ms</code>, and <code>auth_opt_rust_auth_shutdown_timeout_ms</code>.</p>
+<p>Boolean options treat <code>true</code>, <code>1</code>, and <code>yes</code> as enabled. Any other value is treated as false.</p>
+<h3 id="common-runtime-options">Common Runtime Options </h3>
+<table>
+<thead>
+<tr>
+<th>Suffix</th>
+<th>Required</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>backends</code></td>
+<td>yes</td>
+<td>Select exactly one backend. Accepted values: <code>files</code>, <code>http</code>, <code>jwt</code>, <code>jwt_remote</code>. Even though the option name is plural, the current parser rejects multiple backends.</td>
+</tr>
+<tr>
+<td><code>rust_auth_register</code></td>
+<td>no</td>
+<td>Explicit callback registration override. Accepted values: <code>user</code>, <code>acl</code>, or <code>user,acl</code>. If unset, the shim derives registration from <code>&lt;backend&gt;_register</code> when present, otherwise it registers both callbacks.</td>
+</tr>
+<tr>
+<td><code>rust_auth_http_timeout_ms</code></td>
+<td>no</td>
+<td>Global HTTP timeout fallback in milliseconds. Default <code>5000</code>. Valid range <code>1</code> through <code>60000</code>; invalid values fail plugin init. Used as the fallback for the native HTTP backend and the remote JWT backend when their per-backend timeout option is unset.</td>
+</tr>
+<tr>
+<td><code>rust_auth_shutdown_timeout_ms</code></td>
+<td>no</td>
+<td>Cleanup timeout in milliseconds before shutdown stops waiting for in-flight callbacks. Default <code>1000</code>. Valid range <code>1</code> through <code>60000</code>; invalid values fail plugin init.</td>
+</tr>
+<tr>
+<td><code>log_level</code></td>
+<td>no</td>
+<td>Default <code>info</code>. Accepted values: <code>debug</code>, <code>info</code>, <code>notice</code>, <code>warn</code>, <code>warning</code>, <code>error</code>, <code>err</code>. Unknown values fall back to <code>info</code>.</td>
+</tr>
+<tr>
+<td><code>log_dest</code></td>
+<td>no</td>
+<td>Default <code>broker</code>. Accepted values: <code>broker</code>, <code>stderr</code>, <code>both</code>. Unknown values fall back to broker logging only.</td>
+</tr>
+<tr>
+<td><code>&lt;backend&gt;_register</code></td>
+<td>no</td>
+<td>Optional per-backend registration mode, for example <code>auth_opt_files_register acl</code>. Accepted values: <code>user</code>, <code>acl</code>, <code>superuser</code>, or comma-separated combinations. <code>superuser</code> maps to ACL callback registration.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="cache-options">Cache Options </h3>
+<table>
+<thead>
+<tr>
+<th>Suffix</th>
+<th>Required</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cache</code></td>
+<td>no</td>
+<td>Enables the in-memory auth and ACL decision cache. Default <code>false</code>.</td>
+</tr>
+<tr>
+<td><code>cache_type</code></td>
+<td>no</td>
+<td>Only the in-memory path is implemented. <code>redis</code> is rejected during init. Leave this unset for the supported in-memory cache behavior.</td>
+</tr>
+<tr>
+<td><code>auth_cache_seconds</code></td>
+<td>no</td>
+<td>Auth decision TTL in seconds. Default <code>30</code>. Must be a non-negative integer. <code>0</code> disables storage for auth results.</td>
+</tr>
+<tr>
+<td><code>acl_cache_seconds</code></td>
+<td>no</td>
+<td>ACL decision TTL in seconds. Default <code>30</code>. Must be a non-negative integer. <code>0</code> disables storage for ACL results.</td>
+</tr>
+<tr>
+<td><code>auth_jitter_seconds</code></td>
+<td>no</td>
+<td>Optional auth TTL jitter in seconds. Default <code>0</code>. Must be non-negative and is clamped so it never exceeds <code>auth_cache_seconds</code>.</td>
+</tr>
+<tr>
+<td><code>acl_jitter_seconds</code></td>
+<td>no</td>
+<td>Optional ACL TTL jitter in seconds. Default <code>0</code>. Must be non-negative and is clamped so it never exceeds <code>acl_cache_seconds</code>.</td>
+</tr>
+<tr>
+<td><code>cache_refresh</code></td>
+<td>no</td>
+<td>Refreshes cache expiry on hit. Default <code>false</code>.</td>
+</tr>
+<tr>
+<td><code>cache_reset</code></td>
+<td>no</td>
+<td>Parsed for cache parity. The runtime already starts with an empty in-memory cache when the handle is created, so enabling this does not currently change persisted state across process start. Default <code>false</code>.</td>
+</tr>
+<tr>
+<td><code>cache_sweep_minutes</code></td>
+<td>no</td>
+<td>Lazy expiration sweep interval in minutes. Default <code>5</code>. Valid range <code>1</code> through <code>10</code>; invalid values fail plugin init.</td>
+</tr>
+</tbody>
+</table>
+<p>Cache semantics:</p>
+<ul>
+<li>Granted and rejected auth decisions are cached. Internal error results are not cached.</li>
+<li>Auth-user and ACL entries have separate TTL and jitter settings.</li>
+<li>Expired entries are removed lazily on lookup and store; this crate does not start a background sweeper thread.</li>
+<li><code>cache_refresh</code> extends expiry when a cached hit is used.</li>
+</ul>
+<h3 id="files-backend">Files Backend </h3>
+<p><code>auth_opt_backends files</code> selects the native files backend.</p>
+<table>
+<thead>
+<tr>
+<th>Suffix</th>
+<th>Required</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>files_password_path</code></td>
+<td>conditional</td>
+<td>Path to the password file. Required when user authentication is enabled.</td>
+</tr>
+<tr>
+<td><code>files_acl_path</code></td>
+<td>conditional</td>
+<td>Path to the ACL file. Required when ACL checks are enabled.</td>
+</tr>
+<tr>
+<td><code>files_hasher</code></td>
+<td>conditional</td>
+<td>Required when <code>files_password_path</code> is set. Accepted values: <code>bcrypt</code>, <code>argon2id</code>. If user auth is not enabled, omitting this falls back to <code>bcrypt</code>.</td>
+</tr>
+<tr>
+<td><code>files_register</code></td>
+<td>no</td>
+<td>Optional per-backend registration mode. Accepted values: <code>user</code>, <code>acl</code>, <code>superuser</code>, or comma-separated combinations. Choosing <code>user</code> without <code>files_password_path</code> fails init.</td>
+</tr>
+</tbody>
+</table>
+<p>Files backend notes:</p>
+<ul>
+<li>At least one of <code>files_password_path</code> or <code>files_acl_path</code> must be set.</li>
+<li>Legacy hasher keys are rejected: <code>files_hasher_algorithm</code>, <code>files_hasher_salt_encoding</code>, <code>hasher_algorithm</code>, and <code>hasher_salt_encoding</code>.</li>
+<li><code>pbkdf2</code> is intentionally rejected for <code>files_hasher</code>.</li>
+</ul>
+<p>Shipped examples: <code>docker-tests/conf.d/files.conf</code> and <code>docker-tests/conf.d/files-acl-only.conf</code>.</p>
+<h3 id="http-backend">HTTP Backend </h3>
+<p><code>auth_opt_backends http</code> selects the native HTTP backend.</p>
+<table>
+<thead>
+<tr>
+<th>Suffix</th>
+<th>Required</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>http_host</code></td>
+<td>yes</td>
+<td>Backend host name.</td>
+</tr>
+<tr>
+<td><code>http_port</code></td>
+<td>yes</td>
+<td>Backend port.</td>
+</tr>
+<tr>
+<td><code>http_getuser_uri</code></td>
+<td>yes</td>
+<td>User authentication endpoint path.</td>
+</tr>
+<tr>
+<td><code>http_aclcheck_uri</code></td>
+<td>yes</td>
+<td>ACL check endpoint path.</td>
+</tr>
+<tr>
+<td><code>http_superuser_uri</code></td>
+<td>no</td>
+<td>Optional superuser endpoint path. When set, the plugin checks it before the ACL endpoint.</td>
+</tr>
+<tr>
+<td><code>http_response_mode</code></td>
+<td>no</td>
+<td>Default <code>status</code>. Accepted values: <code>status</code>, <code>text</code>, <code>json</code>. Unknown values fall back to <code>status</code>.</td>
+</tr>
+<tr>
+<td><code>http_params_mode</code></td>
+<td>no</td>
+<td>Default <code>json</code>. Accepted values: <code>json</code>, <code>form</code>. Unknown values fall back to <code>json</code>.</td>
+</tr>
+<tr>
+<td><code>http_method</code></td>
+<td>no</td>
+<td>Default <code>POST</code>. Accepted values: <code>POST</code>, <code>GET</code>, <code>PUT</code>. Unknown values fall back to <code>POST</code>.</td>
+</tr>
+<tr>
+<td><code>http_user_agent</code></td>
+<td>no</td>
+<td>Optional override for the outbound <code>User-Agent</code>. The default is <code>mosquitto</code> or <code>mosquitto-&lt;broker_version&gt;</code> when the broker reports a version string.</td>
+</tr>
+<tr>
+<td><code>http_timeout</code></td>
+<td>no</td>
+<td>Per-backend timeout in seconds. Valid range <code>1</code> through <code>600</code>. When unset or invalid, the backend falls back to <code>rust_auth_http_timeout_ms</code> converted to seconds.</td>
+</tr>
+<tr>
+<td><code>http_verify_peer</code></td>
+<td>no</td>
+<td>Enables TLS peer verification for HTTPS requests. Default <code>false</code>.</td>
+</tr>
+<tr>
+<td><code>http_with_tls</code></td>
+<td>no</td>
+<td>Uses HTTPS instead of HTTP. Default <code>false</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>Shipped example: <code>docker-tests/conf.d/http.conf</code>.</p>
+<h3 id="jwt-backend">JWT Backend </h3>
+<p><code>auth_opt_backends jwt</code> and <code>auth_opt_backends jwt_remote</code> both select the remote JWT backend.</p>
+<table>
+<thead>
+<tr>
+<th>Suffix</th>
+<th>Required</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>jwt_mode</code></td>
+<td>yes</td>
+<td>Must be set to <code>remote</code>. Any other value fails init.</td>
+</tr>
+<tr>
+<td><code>jwt_host</code></td>
+<td>yes</td>
+<td>Backend host name.</td>
+</tr>
+<tr>
+<td><code>jwt_port</code></td>
+<td>yes</td>
+<td>Backend port.</td>
+</tr>
+<tr>
+<td><code>jwt_getuser_uri</code></td>
+<td>yes</td>
+<td>User authentication endpoint path.</td>
+</tr>
+<tr>
+<td><code>jwt_aclcheck_uri</code></td>
+<td>yes</td>
+<td>ACL check endpoint path.</td>
+</tr>
+<tr>
+<td><code>jwt_superuser_uri</code></td>
+<td>no</td>
+<td>Optional superuser endpoint path. When set, the plugin checks it before the ACL endpoint.</td>
+</tr>
+<tr>
+<td><code>jwt_response_mode</code></td>
+<td>no</td>
+<td>Default <code>status</code>. Accepted values: <code>status</code>, <code>text</code>, <code>json</code>. Unknown values fall back to <code>status</code>.</td>
+</tr>
+<tr>
+<td><code>jwt_params_mode</code></td>
+<td>no</td>
+<td>Default <code>json</code>. Accepted values: <code>json</code>, <code>form</code>. Unknown values fall back to <code>json</code>.</td>
+</tr>
+<tr>
+<td><code>jwt_http_method</code></td>
+<td>no</td>
+<td>Default <code>POST</code>. Accepted values: <code>POST</code>, <code>GET</code>, <code>PUT</code>. Unknown values fall back to <code>POST</code>.</td>
+</tr>
+<tr>
+<td><code>jwt_user_agent</code></td>
+<td>no</td>
+<td>Optional override for the outbound <code>User-Agent</code>. The default is <code>mosquitto</code> or <code>mosquitto-&lt;broker_version&gt;</code>.</td>
+</tr>
+<tr>
+<td><code>jwt_http_timeout</code></td>
+<td>no</td>
+<td>Per-backend timeout in seconds. Valid range <code>1</code> through <code>600</code>. When unset or invalid, the backend falls back to <code>rust_auth_http_timeout_ms</code> converted to seconds.</td>
+</tr>
+<tr>
+<td><code>jwt_verify_peer</code></td>
+<td>no</td>
+<td>Enables TLS peer verification for HTTPS requests. Default <code>false</code>.</td>
+</tr>
+<tr>
+<td><code>jwt_with_tls</code></td>
+<td>no</td>
+<td>Uses HTTPS instead of HTTP. Default <code>false</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>JWT backend notes:</p>
+<ul>
+<li>The JWT backend forwards the Mosquitto credential as a bearer token to the remote service.</li>
+<li>The runtime currently accepts both <code>jwt</code> and <code>jwt_remote</code> in <code>backends</code>, but the shipped example uses <code>jwt</code>.</li>
+</ul>
+<p>Shipped example: <code>docker-tests/conf.d/jwt.conf</code>.</p>
+
+      </div>
+      
+      
+    
+    
+    
+    
+    
+    
+  
+    </body></html>

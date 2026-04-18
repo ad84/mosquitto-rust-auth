@@ -1,0 +1,38 @@
+services:
+  backend:
+    image: ${MOSQUITTO_RUST_AUTH_BACKEND_FIXTURE_IMAGE:-mosquitto-rust-auth-backend-fixture:dev}
+    build:
+      context: ..
+      dockerfile: docker-tests/Dockerfile.backend-fixture
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:5081/health').then((response)=>process.exit(response.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 1s
+      timeout: 2s
+      retries: 20
+      start_period: 1s
+
+  broker:
+    image: ${MOSQUITTO_RUST_AUTH_BROKER_IMAGE:-mosquitto-rust-auth-broker:dev}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: ${MOSQUITTO_RUST_AUTH_BROKER_TARGET:-broker}
+    volumes:
+      - ./conf.d/empty.conf:/mosquitto/config/conf.d/20-rust-auth-files.conf:ro
+      - ${MOSQUITTO_RUST_AUTH_AUTH_CONFIG:-./conf.d/files.conf}:/mosquitto/config/conf.d/20-rust-auth.conf:ro
+      - ${MOSQUITTO_RUST_AUTH_LISTENER_CONFIG:-./listeners/plain.conf}:/mosquitto/config/conf.d/30-listener.conf:ro
+      - ../test-assets/files-backend/files/passwords:/opt/mosquitto-rust-auth/files/passwords:ro
+      - ../test-assets/files-backend/files/acls:/opt/mosquitto-rust-auth/files/acls:ro
+      - ${MOSQUITTO_RUST_AUTH_CERT_DIR:-./.mosquitto-rust-auth-certs}:/certs:ro
+
+  mqtt-tests:
+    image: ${MOSQUITTO_RUST_AUTH_MQTT_TESTS_IMAGE:-mosquitto-rust-auth-mqtt-tests:dev}
+    build:
+      context: ..
+      dockerfile: docker-tests/Dockerfile.mqtt-tests
+    profiles:
+      - manual
+    volumes:
+      - ${MOSQUITTO_RUST_AUTH_CERT_DIR:-./.mosquitto-rust-auth-certs}:/certs:ro

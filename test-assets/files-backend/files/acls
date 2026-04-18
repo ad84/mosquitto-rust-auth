@@ -1,0 +1,5 @@
+topic read test/topic
+topic deny denied/topic
+
+user test_user
+topic write test/topic

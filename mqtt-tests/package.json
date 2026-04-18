@@ -1,0 +1,8 @@
+{
+  "name": "mosquitto-rust-auth-mqtt-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "mqtt": "^5.14.1"
+  }
+}
