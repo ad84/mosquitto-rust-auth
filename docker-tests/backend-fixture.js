@@ -9,6 +9,12 @@ const deniedTopic = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_DENIED_TOPIC ?? "den
 const expectedJwt = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_JWT ?? "test-jwt";
 const publishAccess = String(parsePort(process.env.MOSQUITTO_RUST_AUTH_FIXTURE_PUBLISH_ACCESS, 2));
 const subscribeAccess = String(parsePort(process.env.MOSQUITTO_RUST_AUTH_FIXTURE_SUBSCRIBE_ACCESS, 4));
+const faultRoute = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_ROUTE ?? "";
+const faultMode = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_MODE ?? "";
+let nextConnectionId = 1;
+
+const activeSockets = new Map();
+let stats = freshStats();
 
 function parsePort(raw, fallback) {
   const parsed = Number.parseInt(raw ?? "", 10);
@@ -22,6 +28,96 @@ function json(response, statusCode, payload) {
 
 function decision(ok, error = "") {
   return { ok, error };
+}
+
+function clientIdAllowed(clientId) {
+  return clientId === expectedClientId || clientId.startsWith(`${expectedClientId}-`);
+}
+
+function freshStats() {
+  return {
+    total_requests: 0,
+    total_connections: 0,
+    distinct_connection_ids: [],
+    routes: {
+      "/http/user": 0,
+      "/http/acl": 0,
+      "/jwt/user": 0,
+      "/jwt/acl": 0,
+    },
+  };
+}
+
+function routePath(request) {
+  return (request.url ?? "/").split("?", 1)[0];
+}
+
+function socketInfo(socket) {
+  let info = activeSockets.get(socket);
+  if (info) {
+    return info;
+  }
+
+  info = {
+    id: nextConnectionId++,
+    remoteAddress: socket.remoteAddress ?? "",
+    remotePort: socket.remotePort ?? 0,
+  };
+  activeSockets.set(socket, info);
+  socket.on("close", () => {
+    activeSockets.delete(socket);
+  });
+  return info;
+}
+
+function recordRequest(request) {
+  const path = routePath(request);
+  if (!(path in stats.routes)) {
+    return path;
+  }
+
+  const connection = socketInfo(request.socket);
+  stats.total_requests += 1;
+  stats.routes[path] += 1;
+
+  if (!stats.distinct_connection_ids.includes(connection.id)) {
+    stats.distinct_connection_ids.push(connection.id);
+    stats.total_connections += 1;
+  }
+
+  return path;
+}
+
+function statsPayload() {
+  return {
+    total_requests: stats.total_requests,
+    total_connections: stats.total_connections,
+    distinct_connection_ids: [...stats.distinct_connection_ids],
+    active_connections: activeSockets.size,
+    routes: { ...stats.routes },
+  };
+}
+
+function writeMalformedJson(response, statusCode) {
+  response.writeHead(statusCode, { "Content-Type": "application/json" });
+  response.end('{"ok":');
+}
+
+function maybeInjectFault(path, response) {
+  if (!faultRoute || path !== faultRoute) {
+    return false;
+  }
+
+  switch (faultMode) {
+    case "500":
+      json(response, 500, decision(false, "forced failure"));
+      return true;
+    case "malformed-json":
+      writeMalformedJson(response, 200);
+      return true;
+    default:
+      return false;
+  }
 }
 
 function bearerToken(request) {
@@ -50,7 +146,7 @@ async function readJson(request) {
 }
 
 function aclAllowed(payload, expectedIdentity) {
-  if (!payload || payload.clientid !== expectedClientId) {
+  if (!payload || !clientIdAllowed(payload.clientid ?? "")) {
     return false;
   }
 
@@ -67,12 +163,31 @@ function aclAllowed(payload, expectedIdentity) {
 }
 
 const server = http.createServer(async (request, response) => {
-  if (request.url === "/health") {
+  const path = routePath(request);
+
+  if (path === "/health") {
     json(response, 200, decision(true));
     return;
   }
 
-  if (request.url === "/http/user") {
+  if (path === "/test/reset") {
+    stats = freshStats();
+    json(response, 200, decision(true));
+    return;
+  }
+
+  if (path === "/test/stats") {
+    json(response, 200, statsPayload());
+    return;
+  }
+
+  recordRequest(request);
+
+  if (maybeInjectFault(path, response)) {
+    return;
+  }
+
+  if (path === "/http/user") {
     const payload = await readJson(request);
     if (payload == null) {
       json(response, 500, decision(false, "bad request"));
@@ -82,12 +197,12 @@ const server = http.createServer(async (request, response) => {
     const allowed =
       payload.username === expectedUser &&
       payload.password === expectedPassword &&
-      payload.clientid === expectedClientId;
+      clientIdAllowed(payload.clientid ?? "");
     json(response, 200, decision(allowed, allowed ? "" : "wrong credentials"));
     return;
   }
 
-  if (request.url === "/http/acl") {
+  if (path === "/http/acl") {
     const payload = await readJson(request);
     if (payload == null) {
       json(response, 500, decision(false, "bad request"));
@@ -99,13 +214,13 @@ const server = http.createServer(async (request, response) => {
     return;
   }
 
-  if (request.url === "/jwt/user") {
+  if (path === "/jwt/user") {
     const token = bearerToken(request);
     json(response, 200, decision(token === expectedJwt, token === expectedJwt ? "" : "wrong token"));
     return;
   }
 
-  if (request.url === "/jwt/acl") {
+  if (path === "/jwt/acl") {
     const payload = await readJson(request);
     if (payload == null) {
       json(response, 500, decision(false, "bad request"));
@@ -118,6 +233,10 @@ const server = http.createServer(async (request, response) => {
   }
 
   json(response, 404, decision(false, "not found"));
+});
+
+server.on("connection", (socket) => {
+  socketInfo(socket);
 });
 
 server.listen(port, "0.0.0.0", () => {

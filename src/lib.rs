@@ -1,3 +1,10 @@
+//! C ABI entry points for the Rust auth core.
+//!
+//! The crate is structured in layers: `ffi` defines the raw ABI, `config`
+//! normalizes broker options, `backend` implements the concrete auth providers,
+//! and `core` coordinates lifecycle, logging, and caching. This file keeps the
+//! exported symbols intentionally thin so the unsafe surface stays small.
+
 mod backend;
 mod config;
 mod core;
@@ -26,6 +33,7 @@ fn as_handle<'a>(handle: *mut rust_auth_core_handle) -> Option<&'a RustAuthCoreH
 }
 
 #[no_mangle]
+/// Marks the beginning of a broker callback so shutdown can wait for in-flight work.
 pub extern "C" fn rust_auth_core_enter_callback(handle: *mut rust_auth_core_handle) -> bool {
     let Some(handle) = as_handle(handle) else {
         return false;
@@ -35,6 +43,7 @@ pub extern "C" fn rust_auth_core_enter_callback(handle: *mut rust_auth_core_hand
 }
 
 #[no_mangle]
+/// Releases a callback slot previously acquired with `rust_auth_core_enter_callback`.
 pub extern "C" fn rust_auth_core_leave_callback(handle: *mut rust_auth_core_handle) {
     let Some(handle) = as_handle(handle) else {
         return;
@@ -44,6 +53,7 @@ pub extern "C" fn rust_auth_core_leave_callback(handle: *mut rust_auth_core_hand
 }
 
 #[no_mangle]
+/// Switches the core into shutdown mode so new callbacks are rejected.
 pub extern "C" fn rust_auth_core_begin_shutdown(handle: *mut rust_auth_core_handle) {
     let Some(handle) = as_handle(handle) else {
         return;
@@ -53,6 +63,7 @@ pub extern "C" fn rust_auth_core_begin_shutdown(handle: *mut rust_auth_core_hand
 }
 
 #[no_mangle]
+/// Replaces the broker log callback used for forwarding Rust log messages.
 pub extern "C" fn rust_auth_core_set_log_callback(
     handle: *mut rust_auth_core_handle,
     callback: rust_auth_log_callback_fn,
@@ -66,6 +77,7 @@ pub extern "C" fn rust_auth_core_set_log_callback(
 }
 
 #[no_mangle]
+/// Forwards a broker-facing log line through the configured sinks.
 pub extern "C" fn rust_auth_core_log(
     handle: *mut rust_auth_core_handle,
     level: rust_auth_log_level,
@@ -80,6 +92,7 @@ pub extern "C" fn rust_auth_core_log(
 }
 
 #[no_mangle]
+/// Creates the Rust core and returns an opaque handle for subsequent callbacks.
 pub extern "C" fn rust_auth_core_create(
     config: *const rust_auth_core_config,
     handle_out: *mut *mut rust_auth_core_handle,
@@ -106,6 +119,7 @@ pub extern "C" fn rust_auth_core_create(
 }
 
 #[no_mangle]
+/// Executes username/password authorization and writes the auth result to `result_out`.
 pub extern "C" fn rust_auth_core_auth_user(
     handle: *mut rust_auth_core_handle,
     request: *const rust_auth_auth_user_request,
@@ -130,6 +144,7 @@ pub extern "C" fn rust_auth_core_auth_user(
 }
 
 #[no_mangle]
+/// Executes ACL authorization and writes the auth result to `result_out`.
 pub extern "C" fn rust_auth_core_auth_acl(
     handle: *mut rust_auth_core_handle,
     request: *const rust_auth_auth_acl_request,
@@ -152,6 +167,7 @@ pub extern "C" fn rust_auth_core_auth_acl(
 }
 
 #[no_mangle]
+/// Destroys the opaque core handle after waiting briefly for callbacks to drain.
 pub extern "C" fn rust_auth_core_destroy(handle: *mut rust_auth_core_handle) {
     if handle.is_null() {
         return;

@@ -4,6 +4,9 @@ services:
     build:
       context: ..
       dockerfile: docker-tests/Dockerfile.backend-fixture
+    environment:
+      MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_ROUTE: ${MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_ROUTE:-}
+      MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_MODE: ${MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_MODE:-}
     healthcheck:
       test:
         - CMD-SHELL

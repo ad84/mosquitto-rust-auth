@@ -1,0 +1,290 @@
+[
+    {
+        "id": "mosq-play-tab",
+        "type": "tab",
+        "label": "Mosquitto Playground",
+        "disabled": false,
+        "info": ""
+    },
+    {
+        "id": "947ac09ae8b729d6",
+        "type": "mqtt-broker",
+        "name": "",
+        "broker": "mqtt",
+        "port": 1883,
+        "clientid": "",
+        "autoConnect": true,
+        "usetls": false,
+        "protocolVersion": "5",
+        "keepalive": 60,
+        "cleansession": true,
+        "autoUnsubscribe": true,
+        "birthTopic": "",
+        "birthQos": "0",
+        "birthRetain": "false",
+        "birthPayload": "",
+        "birthMsg": {},
+        "closeTopic": "",
+        "closeQos": "0",
+        "closeRetain": "false",
+        "closePayload": "",
+        "closeMsg": {},
+        "willTopic": "",
+        "willQos": "0",
+        "willRetain": "false",
+        "willPayload": "",
+        "willMsg": {},
+        "userProps": "",
+        "sessionExpiry": ""
+    },
+    {
+        "id": "user-http-in",
+        "type": "http in",
+        "z": "mosq-play-tab",
+        "name": "Auth user",
+        "url": "/http/user",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 60,
+        "y": 60,
+        "wires": [
+            [
+                "user-auth-fn",
+                "295c03c72adef768"
+            ]
+        ]
+    },
+    {
+        "id": "user-auth-fn",
+        "type": "function",
+        "z": "mosq-play-tab",
+        "name": "User decision",
+        "func": "function objectBody(payload) {\n    if (payload == null) {\n        return {};\n    }\n\n    if (typeof payload === 'string') {\n        try {\n            return JSON.parse(payload);\n        } catch (error) {\n            return null;\n        }\n    }\n\n    if (typeof payload === 'object') {\n        return payload;\n    }\n\n    return null;\n}\n\nconst body = objectBody(msg.payload);\nif (body == null) {\n    msg.statusCode = 500;\n    msg.payload = { ok: false, error: 'bad request' };\n    return msg;\n}\n\nconst expectedUser = env.get('PLAYGROUND_AUTH_USERNAME') || 'play_user';\nconst expectedPassword = env.get('PLAYGROUND_AUTH_PASSWORD') || 'play_password';\nconst expectedClientId = env.get('PLAYGROUND_AUTH_CLIENT_ID') || 'play-client';\nconst allowed = body.username === expectedUser && body.password === expectedPassword && body.clientid === expectedClientId;\n\nmsg.statusCode = 200;\nmsg.payload = { ok: false };\nreturn msg;",
+        "outputs": 1,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 260,
+        "y": 60,
+        "wires": [
+            [
+                "user-http-response",
+                "d750c8fa4b0c4a0d"
+            ]
+        ]
+    },
+    {
+        "id": "user-http-response",
+        "type": "http response",
+        "z": "mosq-play-tab",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 430,
+        "y": 60,
+        "wires": []
+    },
+    {
+        "id": "acl-http-in",
+        "type": "http in",
+        "z": "mosq-play-tab",
+        "name": "ACL check",
+        "url": "/http/acl",
+        "method": "post",
+        "upload": false,
+        "swaggerDoc": "",
+        "x": 80,
+        "y": 240,
+        "wires": [
+            [
+                "acl-check-fn",
+                "5e7e229881ee408c"
+            ]
+        ]
+    },
+    {
+        "id": "acl-check-fn",
+        "type": "function",
+        "z": "mosq-play-tab",
+        "name": "ACL decision",
+        "func": "function objectBody(payload) {\n    if (payload == null) {\n        return {};\n    }\n\n    if (typeof payload === 'string') {\n        try {\n            return JSON.parse(payload);\n        } catch (error) {\n            return null;\n        }\n    }\n\n    if (typeof payload === 'object') {\n        return payload;\n    }\n\n    return null;\n}\n\nconst body = objectBody(msg.payload);\nif (body == null) {\n    msg.statusCode = 500;\n    msg.payload = { ok: false, error: 'bad request' };\n    return msg;\n}\n\nconst expectedUser = env.get('PLAYGROUND_AUTH_USERNAME') || 'play_user';\nconst expectedClientId = env.get('PLAYGROUND_AUTH_CLIENT_ID') || 'play-client';\nconst allowedTopic = env.get('PLAYGROUND_AUTH_ALLOWED_TOPIC') || 'play/topic';\nconst deniedTopic = env.get('PLAYGROUND_AUTH_DENIED_TOPIC') || 'denied/topic';\nconst publishAccess = String(env.get('PLAYGROUND_AUTH_PUBLISH_ACCESS') || '2');\nconst subscribeAccess = String(env.get('PLAYGROUND_AUTH_SUBSCRIBE_ACCESS') || '4');\nconst access = String(body.acc ?? '');\nconst allowed = body.username === expectedUser && body.clientid === expectedClientId && body.topic !== deniedTopic && body.topic === allowedTopic && (access === publishAccess || access === subscribeAccess);\n\nmsg.statusCode = 400;\nmsg.payload = { ok: allowed, error: allowed ? '' : 'acl denied' };\nreturn msg;",
+        "outputs": 1,
+        "timeout": "",
+        "noerr": 0,
+        "initialize": "",
+        "finalize": "",
+        "libs": [],
+        "x": 290,
+        "y": 240,
+        "wires": [
+            [
+                "acl-http-response",
+                "7dd5a9566a9a4c57"
+            ]
+        ]
+    },
+    {
+        "id": "acl-http-response",
+        "type": "http response",
+        "z": "mosq-play-tab",
+        "name": "",
+        "statusCode": "",
+        "headers": {},
+        "x": 470,
+        "y": 240,
+        "wires": []
+    },
+    {
+        "id": "1379630c4e608f62",
+        "type": "mqtt in",
+        "z": "mosq-play-tab",
+        "name": "",
+        "topic": "testing",
+        "qos": "2",
+        "datatype": "auto-detect",
+        "broker": "947ac09ae8b729d6",
+        "nl": false,
+        "rap": true,
+        "rh": 0,
+        "inputs": 0,
+        "x": 90,
+        "y": 360,
+        "wires": [
+            [
+                "d76a370416024f99"
+            ]
+        ]
+    },
+    {
+        "id": "41698cb4d5aee7db",
+        "type": "mqtt out",
+        "z": "mosq-play-tab",
+        "name": "",
+        "topic": "testing",
+        "qos": "",
+        "retain": "",
+        "respTopic": "",
+        "contentType": "",
+        "userProps": "",
+        "correl": "",
+        "expiry": "",
+        "broker": "947ac09ae8b729d6",
+        "x": 490,
+        "y": 380,
+        "wires": []
+    },
+    {
+        "id": "295c03c72adef768",
+        "type": "debug",
+        "z": "mosq-play-tab",
+        "name": "debug 1",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 240,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "d750c8fa4b0c4a0d",
+        "type": "debug",
+        "z": "mosq-play-tab",
+        "name": "debug 2",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 480,
+        "y": 140,
+        "wires": []
+    },
+    {
+        "id": "5e7e229881ee408c",
+        "type": "debug",
+        "z": "mosq-play-tab",
+        "name": "debug 3",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 240,
+        "y": 300,
+        "wires": []
+    },
+    {
+        "id": "7dd5a9566a9a4c57",
+        "type": "debug",
+        "z": "mosq-play-tab",
+        "name": "debug 4",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "payload",
+        "targetType": "msg",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 460,
+        "y": 300,
+        "wires": []
+    },
+    {
+        "id": "d76a370416024f99",
+        "type": "debug",
+        "z": "mosq-play-tab",
+        "name": "debug 5",
+        "active": true,
+        "tosidebar": true,
+        "console": false,
+        "tostatus": false,
+        "complete": "false",
+        "statusVal": "",
+        "statusType": "auto",
+        "x": 240,
+        "y": 400,
+        "wires": []
+    },
+    {
+        "id": "a999f0aaed3edefe",
+        "type": "inject",
+        "z": "mosq-play-tab",
+        "name": "",
+        "props": [
+            {
+                "p": "payload"
+            },
+            {
+                "p": "topic",
+                "vt": "str"
+            }
+        ],
+        "repeat": "",
+        "crontab": "",
+        "once": false,
+        "onceDelay": 0.1,
+        "topic": "",
+        "payload": "",
+        "payloadType": "date",
+        "x": 340,
+        "y": 480,
+        "wires": [
+            [
+                "41698cb4d5aee7db"
+            ]
+        ]
+    }
+]

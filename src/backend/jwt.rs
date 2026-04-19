@@ -1,3 +1,8 @@
+//! JWT-backed remote authorization backend.
+//!
+//! JWT mode reuses the HTTP transport machinery, but it treats the broker's
+//! username field as a bearer token and typically sends empty request bodies.
+
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
@@ -23,6 +28,7 @@ pub struct JwtBackend {
 }
 
 impl JwtBackend {
+    /// Builds the JWT backend from normalized broker options.
     pub fn new(config: &RustAuthConfig) -> Self {
         // JWT-specific options intentionally mirror the HTTP backend naming while
         // allowing their own timeout and URI set.
@@ -145,6 +151,7 @@ impl super::Backend for JwtBackend {
 }
 
 fn parse_response_mode(mode: Option<&str>) -> ResponseMode {
+    // Unrecognized values fall back to status-code mode for compatibility.
     match mode {
         Some("json") => ResponseMode::Json,
         Some("text") => ResponseMode::Text,
@@ -153,6 +160,7 @@ fn parse_response_mode(mode: Option<&str>) -> ResponseMode {
 }
 
 fn parse_params_mode(mode: Option<&str>) -> ParamsMode {
+    // JSON remains the default because JWT endpoints commonly expect structured payloads.
     match mode {
         Some("form") => ParamsMode::Form,
         _ => ParamsMode::Json,
@@ -160,6 +168,7 @@ fn parse_params_mode(mode: Option<&str>) -> ParamsMode {
 }
 
 fn parse_method(method: Option<&str>) -> String {
+    // Restrict methods to the known legacy set instead of forwarding arbitrary verbs.
     match method {
         Some("GET") => "GET".to_string(),
         Some("PUT") => "PUT".to_string(),
@@ -228,6 +237,7 @@ mod tests {
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     struct RecordedCall {
+        agent_id: usize,
         uri: String,
         params: Vec<(String, String)>,
         bearer_token: Option<String>,
@@ -261,13 +271,14 @@ mod tests {
     }
 
     fn record_execute(
-        _agent: &ureq::Agent,
+        agent: &ureq::Agent,
         endpoint: &HttpEndpoint,
         params: &HttpRequestParams,
         bearer_token: Option<&str>,
     ) -> ffi::rust_auth_auth_result {
         let mut state = recorder().lock().unwrap_or_else(|e| e.into_inner());
         state.calls.push(RecordedCall {
+            agent_id: agent as *const ureq::Agent as usize,
             uri: endpoint.uri.clone(),
             params: params.pairs.clone(),
             bearer_token: bearer_token.map(str::to_string),
@@ -442,5 +453,35 @@ mod tests {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(parse_user_agent(Some("custom\r\nagent\u{7f}"), Some("2.1.0")), "customagent");
         assert_eq!(parse_user_agent(None, Some("2.1\r\n.0")), "mosquitto-2.1.0");
+    }
+
+    #[test]
+    fn backend_reuses_same_agent_across_requests() {
+        let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
+        reset_recorder(&[
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+        ]);
+        let backend = make_backend(&[
+            ("jwt_host", "backend"),
+            ("jwt_port", "5081"),
+            ("jwt_getuser_uri", "/jwt/user"),
+            ("jwt_aclcheck_uri", "/jwt/acl"),
+        ]);
+        let token = CString::new("jwt-token").expect("cstring");
+        let password = CString::new("unused").expect("cstring");
+        let client_id = CString::new("cid-1").expect("cstring");
+        let request = ffi::rust_auth_auth_user_request {
+            username: token.as_ptr(),
+            password: password.as_ptr(),
+            client_id: client_id.as_ptr(),
+        };
+
+        assert_eq!(backend.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(backend.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+
+        let calls = take_calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].agent_id, calls[1].agent_id);
     }
 }

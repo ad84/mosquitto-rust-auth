@@ -1,3 +1,8 @@
+//! Raw C ABI declarations shared with the Mosquitto shim.
+//!
+//! These types intentionally stay close to the C layout. Higher-level modules
+//! convert them into owned Rust values before applying business logic.
+
 use libc::{c_char, c_int, c_void};
 
 // These types mirror the C shim ABI exactly. They stay intentionally minimal so
@@ -10,6 +15,7 @@ pub struct mosquitto_opt {
 }
 
 #[allow(non_camel_case_types)]
+/// Broker log callback signature supplied by the C shim.
 pub type rust_auth_log_callback_fn =
     Option<unsafe extern "C" fn(level: c_int, message: *const c_char, userdata: *mut c_void)>;
 
@@ -86,11 +92,17 @@ pub struct rust_auth_auth_acl_request {
     pub access: c_int,
 }
 
+/// Successful completion status returned through the C ABI.
 pub const MOSQ_ERR_SUCCESS: c_int = 0;
+/// Invalid-input status returned when pointers or configuration are malformed.
 pub const MOSQ_ERR_INVAL: c_int = 3;
 
 // Minimal subset of broker log levels needed by the shim callback.
+/// Broker info log level used by the optional log callback.
 pub const MOSQ_LOG_INFO: c_int = 0x01;
+/// Broker warning log level used by the optional log callback.
 pub const MOSQ_LOG_WARNING: c_int = 0x04;
+/// Broker error log level used by the optional log callback.
 pub const MOSQ_LOG_ERR: c_int = 0x08;
+/// Broker debug log level used by the optional log callback.
 pub const MOSQ_LOG_DEBUG: c_int = 0x10;

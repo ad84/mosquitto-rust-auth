@@ -1,3 +1,9 @@
+//! Static file backend compatible with Mosquitto password and ACL files.
+//!
+//! The backend eagerly loads password and ACL data during startup, then serves
+//! auth requests without further file I/O. This preserves predictable callback
+//! latency at the cost of requiring a restart to pick up on-disk changes.
+
 use std::collections::HashMap;
 use std::ffi::CStr;
 use std::fs::File;
@@ -48,6 +54,7 @@ pub struct FilesBackend {
 }
 
 impl FilesBackend {
+    /// Builds the files backend and preloads any configured password and ACL files.
     pub fn new(config: &RustAuthConfig) -> Result<Self, c_int> {
         // These legacy hasher tuning options are intentionally unsupported in the
         // Rust port, so reject them during startup instead of ignoring them.
@@ -340,6 +347,7 @@ fn parse_hasher(hasher_name: Option<&str>, check_users: bool) -> Result<HasherKi
 }
 
 fn split_csv(value: &str) -> Vec<String> {
+    // Split comma-separated option values while tolerating incidental whitespace.
     value
         .split(',')
         .map(str::trim)
@@ -349,6 +357,7 @@ fn split_csv(value: &str) -> Vec<String> {
 }
 
 fn split_fields(line: &str) -> Vec<&str> {
+    // ACL lines use shell-like whitespace separation rather than CSV semantics.
     line.split_whitespace().collect()
 }
 
@@ -409,6 +418,7 @@ fn pattern_substitution_is_unsafe(topic_pattern: &str, username_has_wildcards: b
 }
 
 fn substitute_acl_topic(topic_pattern: &str, client_id: &str, username: &str) -> String {
+    // Replacement is intentionally literal; MQTT wildcard semantics are handled later by `topic_match`.
     topic_pattern.replace("%c", client_id).replace("%u", username)
 }
 

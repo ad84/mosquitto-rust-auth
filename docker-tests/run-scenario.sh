@@ -12,6 +12,9 @@ script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 compose_file="$script_dir/compose.yaml"
 compose_project_name="${MOSQUITTO_RUST_AUTH_COMPOSE_PROJECT_NAME:-mosquitto-rust-auth}"
 compose_build="${MOSQUITTO_RUST_AUTH_COMPOSE_BUILD:-true}"
+pooling_client_count="${MOSQUITTO_RUST_AUTH_POOLING_CLIENT_COUNT:-12}"
+pooling_min_requests="${MOSQUITTO_RUST_AUTH_POOLING_MIN_REQUESTS:-10}"
+pooling_min_reuse_ratio="${MOSQUITTO_RUST_AUTH_POOLING_MIN_REUSE_RATIO:-1.5}"
 cert_dir="$(mktemp -d)"
 validation_started_at="$(date +%s)"
 
@@ -39,6 +42,203 @@ log_section() {
 
 compose() {
   docker compose -p "$compose_project_name" -f "$compose_file" "$@"
+}
+
+fixture_request() {
+  local method="$1"
+  local path="$2"
+
+  compose exec -T backend node - "$method" "$path" <<'EOF'
+const [method, path] = process.argv.slice(2);
+
+(async () => {
+  const response = await fetch(`http://127.0.0.1:5081${path}`, { method });
+  const body = await response.text();
+
+  if (!response.ok) {
+    console.error(body || `fixture request failed: ${response.status}`);
+    process.exit(1);
+  }
+
+  process.stdout.write(body);
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+EOF
+}
+
+fixture_request_expect_status() {
+  local method="$1"
+  local path="$2"
+  local expected_status="$3"
+
+  compose exec -T backend node - "$method" "$path" "$expected_status" <<'EOF'
+const [method, path, expectedStatusRaw] = process.argv.slice(2);
+const expectedStatus = Number(expectedStatusRaw);
+
+(async () => {
+  const response = await fetch(`http://127.0.0.1:5081${path}`, { method });
+  const body = await response.text();
+
+  if (response.status !== expectedStatus) {
+    console.error(body || `fixture request status ${response.status} did not match expected ${expectedStatus}`);
+    process.exit(1);
+  }
+
+  process.stdout.write(body);
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+EOF
+}
+
+reset_fixture_stats() {
+  log_step "Resetting backend fixture stats"
+  fixture_request POST /test/reset >/dev/null
+}
+
+fetch_fixture_stats() {
+  fixture_request GET /test/stats
+}
+
+assert_fixture_stats_cleared() {
+  local stats_json
+
+  stats_json="$(fetch_fixture_stats)"
+  printf '%s' "$stats_json" | node - <<'EOF'
+let input = "";
+
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+});
+
+process.stdin.on("end", () => {
+  const stats = JSON.parse(input);
+  const routeCounts = Object.values(stats.routes ?? {});
+  const allRoutesZero = routeCounts.every((count) => count === 0);
+
+  if (
+    stats.total_requests !== 0 ||
+    stats.total_connections !== 0 ||
+    (stats.distinct_connection_ids ?? []).length !== 0 ||
+    !allRoutesZero
+  ) {
+    console.error(`fixture stats were not reset: ${input}`);
+    process.exit(1);
+  }
+});
+EOF
+}
+
+assert_fixture_unknown_routes_ignored() {
+  local stats_json
+
+  log_step "Checking fixture ignores untracked routes for pooling stats"
+  fixture_request_expect_status GET /test/unknown 404 >/dev/null
+  stats_json="$(fetch_fixture_stats)"
+  printf '%s' "$stats_json" | node - <<'EOF'
+let input = "";
+
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+});
+
+process.stdin.on("end", () => {
+  const stats = JSON.parse(input);
+  const routeCounts = Object.values(stats.routes ?? {});
+  const allRoutesZero = routeCounts.every((count) => count === 0);
+
+  if (
+    stats.total_requests !== 0 ||
+    stats.total_connections !== 0 ||
+    (stats.distinct_connection_ids ?? []).length !== 0 ||
+    !allRoutesZero
+  ) {
+    console.error(`untracked fixture routes polluted stats: ${input}`);
+    process.exit(1);
+  }
+});
+EOF
+}
+
+run_pooling_burst() {
+  local broker_url="$1"
+  local username="$2"
+  local password="$3"
+
+  log_step "Generating pooling burst via $broker_url with ${pooling_client_count} clients"
+  run_mqtt_test "$broker_url" \
+    -e MOSQUITTO_RUST_AUTH_MQTT_SCENARIO=publish-burst \
+    -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_COUNT="$pooling_client_count" \
+    -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME="$username" \
+    -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD="$password" \
+    -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
+    -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic \
+    -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=pool-check
+}
+
+assert_pooling_stats() {
+  local backend_kind="$1"
+  local stats_json
+
+  stats_json="$(fetch_fixture_stats)"
+  printf '%s' "$stats_json" | node - "$backend_kind" "$pooling_min_requests" "$pooling_min_reuse_ratio" <<'EOF'
+let input = "";
+
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+});
+
+process.stdin.on("end", () => {
+  const backendKind = process.argv[2];
+  const minRequests = Number(process.argv[3]);
+  const minReuseRatio = Number(process.argv[4]);
+  const stats = JSON.parse(input);
+  const userRoute = backendKind === "jwt" ? "/jwt/user" : "/http/user";
+  const aclRoute = backendKind === "jwt" ? "/jwt/acl" : "/http/acl";
+  const userCount = stats.routes?.[userRoute] ?? 0;
+  const aclCount = stats.routes?.[aclRoute] ?? 0;
+  const requestCount = stats.total_requests ?? 0;
+  const connectionCount = stats.total_connections ?? 0;
+  const reuseRatio = connectionCount > 0 ? requestCount / connectionCount : 0;
+
+  if (userCount < 1) {
+    console.error(`missing ${userRoute} traffic: ${input}`);
+    process.exit(1);
+  }
+
+  if (aclCount < 1) {
+    console.error(`missing ${aclRoute} traffic: ${input}`);
+    process.exit(1);
+  }
+
+  if (requestCount < minRequests) {
+    console.error(`too few backend requests for pooling assertion: ${input}`);
+    process.exit(1);
+  }
+
+  if (connectionCount < 1) {
+    console.error(`fixture saw no backend connections: ${input}`);
+    process.exit(1);
+  }
+
+  if (requestCount <= connectionCount) {
+    console.error(`no connection reuse detected: ${input}`);
+    process.exit(1);
+  }
+
+  if (reuseRatio < minReuseRatio) {
+    console.error(`connection reuse ratio ${reuseRatio.toFixed(2)} is below ${minReuseRatio}: ${input}`);
+    process.exit(1);
+  }
+
+  console.log(
+    `verified ${backendKind} pooling: ${requestCount} requests across ${connectionCount} connections (reuse ratio ${reuseRatio.toFixed(2)})`,
+  );
+});
+EOF
 }
 
 cleanup() {
@@ -393,6 +593,13 @@ run_scenario() {
         -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
         -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
       validate_plain_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test_user test_password
+      assert_pooling_stats http
+      reset_fixture_stats
+      assert_fixture_stats_cleared
       ;;
     jwt-plain)
       wait_for_broker mqtt://broker:1883 \
@@ -400,6 +607,13 @@ run_scenario() {
         -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
         -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
       validate_jwt_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test-jwt unused
+      assert_pooling_stats jwt
+      reset_fixture_stats
+      assert_fixture_stats_cleared
       ;;
     *)
       echo "unknown scenario: $name" >&2

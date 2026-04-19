@@ -1,3 +1,9 @@
+//! Configuration parsing and validation for the Rust auth core.
+//!
+//! The C shim passes raw pointers and loosely validated option arrays. This
+//! module converts that input into owned Rust values, applies defaults, and
+//! rejects backend-specific misconfiguration before the core is constructed.
+
 use std::collections::HashMap;
 use std::ffi::CStr;
 
@@ -37,6 +43,7 @@ pub struct RustAuthConfig {
 }
 
 impl RustAuthConfig {
+    /// Builds a validated Rust config snapshot from the raw C ABI struct.
     pub fn from_ffi(config: &ffi::rust_auth_core_config) -> Result<Self, c_int> {
         // Parse string options first so backend validation can reason over a
         // single map regardless of whether keys arrived prefixed or unprefixed.
@@ -66,6 +73,7 @@ impl RustAuthConfig {
 
     // Most options still accept both raw keys and `rust_auth_`-prefixed keys for
     // compatibility with existing broker configurations.
+    /// Returns a normalized option value, checking both legacy and prefixed keys.
     pub fn option(&self, key: &str) -> Option<&str> {
         self.options
             .get(key)

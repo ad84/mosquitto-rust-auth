@@ -1,3 +1,9 @@
+//! Shared HTTP transport helpers for the remote backends.
+//!
+//! The HTTP and JWT backends differ mostly in how they map broker fields into
+//! HTTP parameters. This module centralizes request construction, encoding, and
+//! response parsing so both backends follow the same transport contract.
+
 use std::time::Duration;
 
 use form_urlencoded::Serializer;
@@ -53,6 +59,7 @@ pub struct HttpRequestParams {
 }
 
 impl HttpRequestParams {
+    /// Creates an empty parameter list while preserving insertion order for later serialization.
     pub fn new() -> Self {
         Self { pairs: Vec::new() }
     }
@@ -67,6 +74,7 @@ impl HttpRequestParams {
 impl HttpClientConfig {
     // The original plugin treated non-positive values as misconfiguration and
     // fell back to a short default timeout instead of disabling timeouts.
+    /// Builds a transport config from a millisecond timeout and TLS verification flag.
     pub fn from_timeout_ms(timeout_ms: i32, verify_peer: bool) -> Self {
         let ms = if timeout_ms <= 0 { 5000 } else { timeout_ms } as u64;
         Self {
@@ -76,6 +84,7 @@ impl HttpClientConfig {
     }
 }
 
+/// Builds the shared `ureq` agent used by the remote backends.
 pub fn build_agent(_config: &HttpClientConfig) -> ureq::Agent {
     // ureq handles timeout enforcement for the full request lifecycle. TLS peer
     // verification is carried in config for API parity with the C implementation,
@@ -84,6 +93,7 @@ pub fn build_agent(_config: &HttpClientConfig) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout(_config.timeout).build()
 }
 
+/// Executes one backend request and maps transport outcomes into auth results.
 pub fn execute_request(
     agent: &ureq::Agent,
     endpoint: &HttpEndpoint,
@@ -141,6 +151,8 @@ pub fn execute_request(
 }
 
 fn build_url(endpoint: &HttpEndpoint) -> String {
+    // Endpoints store their parts separately because configuration arrives that
+    // way from broker options and tests often assert on individual fields.
     let scheme = if endpoint.with_tls { "https" } else { "http" };
     format!("{scheme}://{}:{}{}", endpoint.host, endpoint.port, endpoint.uri)
 }
@@ -260,6 +272,45 @@ fn parse_success_response(response: ureq::Response, mode: ResponseMode) -> ffi::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn spawn_test_server(response: &'static str) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind listener");
+        let port = listener.local_addr().expect("listener addr").port();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            let mut buffer = [0_u8; 1024];
+            let _ = stream.read(&mut buffer);
+            stream.write_all(response.as_bytes()).expect("write response");
+            stream.flush().expect("flush response");
+        });
+
+        (port, handle)
+    }
+
+    fn execute_with_response(response: &'static str, mode: ResponseMode) -> ffi::rust_auth_auth_result {
+        let (port, handle) = spawn_test_server(response);
+        let agent = build_agent(&HttpClientConfig::from_timeout_ms(1_000, true));
+        let endpoint = HttpEndpoint {
+            host: "127.0.0.1".to_string(),
+            port: port.to_string(),
+            uri: "/check".to_string(),
+            method: "POST".to_string(),
+            with_tls: false,
+            user_agent: None,
+            params_mode: ParamsMode::Json,
+            response_mode: mode,
+            json_empty_as_null: false,
+        };
+
+        let result = execute_request(&agent, &endpoint, &HttpRequestParams::new(), None);
+        handle.join().expect("join server thread");
+        result
+    }
 
     #[test]
     fn build_json_body_encodes_acl_acc_as_number() {
@@ -318,5 +369,25 @@ mod tests {
         };
 
         assert_eq!(build_url(&endpoint), "https://127.0.0.1:5081/user");
+    }
+
+    #[test]
+    fn execute_request_returns_error_for_server_error_status() {
+        let result = execute_with_response(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 25\r\nConnection: close\r\n\r\n{\"ok\":false,\"error\":\"x\"}",
+            ResponseMode::Json,
+        );
+
+        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
+    }
+
+    #[test]
+    fn execute_request_returns_error_for_malformed_json_response() {
+        let result = execute_with_response(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 6\r\nConnection: close\r\n\r\n{\"ok\":",
+            ResponseMode::Json,
+        );
+
+        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
     }
 }

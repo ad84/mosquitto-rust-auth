@@ -1,3 +1,9 @@
+//! Runtime coordinator for lifecycle, logging, and caching.
+//!
+//! Backends only answer auth questions. The core owns the broker-facing state:
+//! callback admission during shutdown, result caching, log forwarding, and the
+//! opaque handle passed over the C ABI.
+
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::{Condvar, Mutex};
@@ -78,6 +84,7 @@ pub struct RustAuthCoreHandle {
 }
 
 impl RustAuthCoreHandle {
+    /// Creates the runtime core from the startup configuration supplied by the shim.
     pub fn new(config: &ffi::rust_auth_core_config) -> Result<Self, c_int> {
         // Option parsing and backend construction happen once so callback paths can
         // assume validated configuration and owned strings.
@@ -169,6 +176,7 @@ impl RustAuthCoreHandle {
         }
     }
 
+    /// Tries to admit a callback while the core is still accepting work.
     pub fn enter_callback(&self) -> bool {
         let mut state = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if state.lifecycle != Lifecycle::Running {
@@ -179,6 +187,7 @@ impl RustAuthCoreHandle {
         true
     }
 
+    /// Signals that a callback has finished and may unblock shutdown.
     pub fn leave_callback(&self) {
         // Callback accounting is defensive because the C shim can call leave on
         // error paths where the corresponding enter may have been rejected.
@@ -193,6 +202,7 @@ impl RustAuthCoreHandle {
         }
     }
 
+    /// Prevents new callbacks from entering while existing ones are allowed to finish.
     pub fn begin_shutdown(&self) {
         // Shutdown is cooperative: block new callbacks immediately, then let the
         // owner decide how long destroy should wait for active work.
@@ -205,6 +215,7 @@ impl RustAuthCoreHandle {
         }
     }
 
+    /// Waits for active callbacks to drain, then runs backend cleanup exactly once.
     pub fn destroy_wait(self) {
         // Consume the handle so no more Rust-side references can exist while we
         // wait for callbacks to drain and then run backend cleanup exactly once.
@@ -234,6 +245,7 @@ impl RustAuthCoreHandle {
         self.backend.cleanup();
     }
 
+    /// Updates the broker log sink used when `log_to_broker` is enabled.
     pub fn set_log_callback(&self, callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) {
         let mut sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
         sink.callback = callback;
@@ -253,6 +265,7 @@ impl RustAuthCoreHandle {
         }
     }
 
+    /// Emits a formatted log message to the configured broker and/or stderr sinks.
     pub fn log_message(&self, level: ffi::rust_auth_log_level, component: *const c_char, message: *const c_char) {
         if !self.level_enabled(level) {
             return;
@@ -286,6 +299,7 @@ impl RustAuthCoreHandle {
         }
     }
 
+    /// Authorizes a username/password request, consulting the auth-user cache when enabled.
     pub fn auth_user(&self, request: &ffi::rust_auth_auth_user_request) -> ffi::rust_auth_auth_result {
         let state = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if state.lifecycle != Lifecycle::Running {
@@ -317,6 +331,7 @@ impl RustAuthCoreHandle {
         self.backend.auth_user(request)
     }
 
+    /// Authorizes an ACL request, consulting the ACL cache when enabled.
     pub fn auth_acl(&self, request: &ffi::rust_auth_auth_acl_request) -> ffi::rust_auth_auth_result {
         let state = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if state.lifecycle != Lifecycle::Running {
@@ -468,6 +483,8 @@ fn append_cache_key_field(key: &mut String, value: &str) {
 }
 
 fn update_cache_key_hasher(hasher: &mut Sha256, value: &str) {
+    // Reuse the same length-prefixed framing as the readable test helpers so the
+    // hashed production key is collision-resistant across concatenated fields.
     let len_prefix = value.len().to_string();
     hasher.update(len_prefix.as_bytes());
     hasher.update(b":");

@@ -1,0 +1,50 @@
+services:
+  node-red:
+    image: nodered/node-red:latest
+    environment:
+      FLOWS: flows.json
+      TZ: ${TZ:-UTC}
+      PLAYGROUND_AUTH_USERNAME: ${PLAYGROUND_AUTH_USERNAME:-play_user}
+      PLAYGROUND_AUTH_PASSWORD: ${PLAYGROUND_AUTH_PASSWORD:-play_password}
+      PLAYGROUND_AUTH_CLIENT_ID: ${PLAYGROUND_AUTH_CLIENT_ID:-play-client}
+      PLAYGROUND_AUTH_ALLOWED_TOPIC: ${PLAYGROUND_AUTH_ALLOWED_TOPIC:-play/topic}
+      PLAYGROUND_AUTH_DENIED_TOPIC: ${PLAYGROUND_AUTH_DENIED_TOPIC:-denied/topic}
+      PLAYGROUND_AUTH_PUBLISH_ACCESS: ${PLAYGROUND_AUTH_PUBLISH_ACCESS:-2}
+      PLAYGROUND_AUTH_SUBSCRIBE_ACCESS: ${PLAYGROUND_AUTH_SUBSCRIBE_ACCESS:-4}
+    ports:
+      - "1880:1880"
+    volumes:
+      - ./node-red/data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - node -e "fetch('http://127.0.0.1:1880/').then((response)=>process.exit(response.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 2s
+      timeout: 2s
+      retries: 20
+      start_period: 5s
+    networks:
+      - playground_network
+    hostname: node-red
+
+  broker:
+    image: ${MOSQUITTO_RUST_AUTH_BROKER_IMAGE:-mosquitto-rust-auth-broker:playground}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: ${MOSQUITTO_RUST_AUTH_BROKER_TARGET:-broker}
+    depends_on:
+      node-red:
+        condition: service_healthy
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./conf.d/http.conf:/mosquitto/config/conf.d/20-rust-auth.conf:ro
+      - ./listeners/plain.conf:/mosquitto/config/conf.d/30-listener.conf:ro
+    networks:
+      - playground_network
+    hostname: mqtt
+networks:
+  playground_network:
+    driver: bridge
