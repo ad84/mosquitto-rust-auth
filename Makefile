@@ -1,0 +1,80 @@
+.DEFAULT_GOAL := build
+
+SHELL := /bin/sh
+
+BUILD_SCRIPT := scripts/build-plugin.sh
+AUDIT_SCRIPT := scripts/audit-rust-auth.sh
+SCENARIO_SCRIPT := docker-tests/run-scenario.sh
+ARM64_SCENARIO_SCRIPT := arm64/run-scenario.sh
+
+BROKER_IMAGE ?= mosquitto-rust-auth:dev
+FILES_TEST_IMAGE ?= mosquitto-rust-auth-files-test:dev
+BACKEND_FIXTURE_IMAGE ?= mosquitto-rust-auth-backend-fixture:dev
+MQTT_TESTS_IMAGE ?= mosquitto-rust-auth-mqtt-tests:dev
+
+SCENARIO ?= plain
+
+.PHONY: build
+build:
+	sh $(BUILD_SCRIPT)
+
+.PHONY: build-config
+build-config:
+	sh $(BUILD_SCRIPT) --print-config
+
+.PHONY: test
+test:
+	cargo test
+
+.PHONY: audit
+audit:
+	bash $(AUDIT_SCRIPT)
+
+.PHONY: docker-broker
+docker-broker:
+	docker build --target broker -t $(BROKER_IMAGE) .
+
+.PHONY: docker-files-test
+docker-files-test:
+	docker build -f docker-tests/Dockerfile.tests --target files-test-broker -t $(FILES_TEST_IMAGE) .
+
+.PHONY: docker-backend-fixture
+docker-backend-fixture:
+	docker build -f docker-tests/Dockerfile.backend-fixture -t $(BACKEND_FIXTURE_IMAGE) .
+
+.PHONY: docker-mqtt-tests
+docker-mqtt-tests:
+	docker build -f docker-tests/Dockerfile.mqtt-tests -t $(MQTT_TESTS_IMAGE) .
+
+.PHONY: scenario
+scenario:
+	bash $(SCENARIO_SCRIPT) $(SCENARIO)
+
+.PHONY: scenarios
+scenarios:
+	bash $(SCENARIO_SCRIPT) all
+
+.PHONY: arm64-build
+arm64-build:
+	bash arm64/build-images.sh
+
+.PHONY: arm64-load
+arm64-load:
+	bash arm64/docker-load-images.sh
+
+.PHONY: arm64-scenario
+arm64-scenario:
+	bash $(ARM64_SCENARIO_SCRIPT) $(SCENARIO)
+
+.PHONY: playground
+playground:
+	cd playground && docker compose up --build
+
+.PHONY: clean
+clean:
+	rm -f target/x86_64-unknown-linux-gnu/release/mosquitto-rust-auth.so
+	rm -f target/aarch64-unknown-linux-gnu/release/mosquitto-rust-auth.so
+	rm -f target/x86_64-unknown-linux-musl/release/mosquitto-rust-auth.so
+	rm -f target/aarch64-unknown-linux-musl/release/mosquitto-rust-auth.so
+	rm -rf target/mosquitto-src
+	rm -f arm64/artifacts/*.tar

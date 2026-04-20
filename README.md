@@ -9,9 +9,17 @@ Self-contained experimental Mosquitto auth plugin path with:
 ## Build
 
 ```sh
-cargo build
-cargo test
-bash scripts/audit-rust-auth.sh
+make
+make test
+make audit
+```
+
+Plain `make` builds the local plugin `.so`. On Debian and Ubuntu hosts it defaults to the matching GNU target triple for the local architecture, for example `x86_64-unknown-linux-gnu` or `aarch64-unknown-linux-gnu`. On Alpine hosts it defaults to musl. Override `MOSQUITTO_RUST_AUTH_TARGET_LIBC=musl` if you explicitly want Alpine-compatible output outside Docker.
+
+Inspect the resolved local build target without compiling:
+
+```sh
+make build-config
 ```
 
 `bash scripts/audit-rust-auth.sh` runs the repeatable Rust-focused static audit from this folder. It inventories `unsafe` usage and fails if it detects command execution, shell invocation, eval-like runtimes, or dynamic loading patterns in this crate.
@@ -23,8 +31,10 @@ If you are splitting this folder into its own repository, start with `docs/extra
 Build from this folder:
 
 ```sh
-docker build -t mosquitto-rust-auth:dev .
+make docker-broker
 ```
+
+The wrapped command is `docker build --target broker -t mosquitto-rust-auth:dev .`, so Docker continues to build the Alpine runtime image from the explicit musl-oriented broker stage.
 
 Run:
 
@@ -37,7 +47,7 @@ That default image is only the broker plus plugin binary, with the shipped defau
 For the self-contained files-backend proof image used by test flows, build the dedicated test Dockerfile:
 
 ```sh
-docker build -f docker-tests/Dockerfile.tests -t mosquitto-rust-auth-files-test:dev .
+make docker-files-test
 ```
 
 The files test target includes a default files-backend config:
@@ -61,16 +71,16 @@ The nested compose harness now covers these local scenarios:
 Run one scenario:
 
 ```sh
-bash docker-tests/run-scenario.sh plain
+make scenario SCENARIO=plain
 ```
 
 Run the whole local matrix:
 
 ```sh
-bash docker-tests/run-scenario.sh all
+make scenarios
 ```
 
-The compose runner generates temporary broker TLS materials automatically for the secure broker scenarios.
+The compose runner generates temporary broker TLS materials automatically for the secure broker scenarios. The underlying scripts still live under `docker-tests/` and `arm64/`; the Make targets are the primary entry points.
 
 ## Current Scope
 
