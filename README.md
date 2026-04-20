@@ -203,3 +203,4 @@ JWT backend notes:
 - The runtime currently accepts both `jwt` and `jwt_remote` in `backends`, but the shipped example uses `jwt`.
 
 Shipped example: `docker-tests/conf.d/jwt.conf`.
+# mosquitto-rust-auth
