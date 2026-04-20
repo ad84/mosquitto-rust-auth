@@ -21,3 +21,7 @@ ureq = { version = "2", default-features = true }
 
 [build-dependencies]
 cc = "1.1"
+
+[profile.release]
+overflow-checks = true
+lto = true
