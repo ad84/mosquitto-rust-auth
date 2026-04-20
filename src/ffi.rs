@@ -3,6 +3,9 @@
 //! These types intentionally stay close to the C layout. Higher-level modules
 //! convert them into owned Rust values before applying business logic.
 
+use std::borrow::Cow;
+use std::ffi::CStr;
+
 use libc::{c_char, c_int, c_void};
 
 // These types mirror the C shim ABI exactly. They stay intentionally minimal so
@@ -106,3 +109,18 @@ pub const MOSQ_LOG_WARNING: c_int = 0x04;
 pub const MOSQ_LOG_ERR: c_int = 0x08;
 /// Broker debug log level used by the optional log callback.
 pub const MOSQ_LOG_DEBUG: c_int = 0x10;
+
+/// Converts a possibly-null C string pointer to a lossy Rust string view.
+pub(crate) fn c_string_lossy_or_empty<'a>(ptr: *const c_char) -> Cow<'a, str> {
+    if ptr.is_null() {
+        return Cow::Borrowed("");
+    }
+
+    // SAFETY: Callers only pass pointers received from the C shim callback ABI.
+    unsafe { CStr::from_ptr(ptr) }.to_string_lossy()
+}
+
+/// Converts a possibly-null C string pointer to an owned Rust string.
+pub(crate) fn c_string_or_empty(ptr: *const c_char) -> String {
+    c_string_lossy_or_empty(ptr).into_owned()
+}

@@ -6,16 +6,13 @@
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
-    build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode, ResponseMode,
+    build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode,
+    ResponseMode,
 };
 
 // Swappable executor hook used by unit tests to observe outbound requests.
-type RequestExecutor = fn(
-    &ureq::Agent,
-    &HttpEndpoint,
-    &HttpRequestParams,
-    Option<&str>,
-) -> ffi::rust_auth_auth_result;
+type RequestExecutor =
+    fn(&ureq::Agent, &HttpEndpoint, &HttpRequestParams, Option<&str>) -> ffi::rust_auth_auth_result;
 
 // JWT mode reuses the HTTP transport layer but treats the incoming username as a
 // bearer token and sends empty bodies for auth-user / superuser probes.
@@ -45,13 +42,25 @@ impl JwtBackend {
         let response_mode = parse_response_mode(config.option("jwt_response_mode"));
         let params_mode = parse_params_mode(config.option("jwt_params_mode"));
         let method = parse_method(config.option("jwt_http_method"));
-        let user_agent = parse_user_agent(config.option("jwt_user_agent"), config.broker_version.as_deref());
+        let user_agent = parse_user_agent(
+            config.option("jwt_user_agent"),
+            config.broker_version.as_deref(),
+        );
 
         let host = config.option("jwt_host").unwrap_or_default().to_string();
         let port = config.option("jwt_port").unwrap_or_default().to_string();
-        let user_uri = config.option("jwt_getuser_uri").unwrap_or_default().to_string();
-        let acl_uri = config.option("jwt_aclcheck_uri").unwrap_or_default().to_string();
-        let superuser_uri = config.option("jwt_superuser_uri").unwrap_or_default().to_string();
+        let user_uri = config
+            .option("jwt_getuser_uri")
+            .unwrap_or_default()
+            .to_string();
+        let acl_uri = config
+            .option("jwt_aclcheck_uri")
+            .unwrap_or_default()
+            .to_string();
+        let superuser_uri = config
+            .option("jwt_superuser_uri")
+            .unwrap_or_default()
+            .to_string();
 
         let user_endpoint = HttpEndpoint {
             host: host.clone(),
@@ -114,7 +123,7 @@ impl JwtBackend {
 impl super::Backend for JwtBackend {
     fn auth_user(&self, request: &ffi::rust_auth_auth_user_request) -> ffi::rust_auth_auth_result {
         // In JWT mode the broker passes the bearer token through the username field.
-        let token = c_string(request.username);
+        let token = ffi::c_string_or_empty(request.username);
         let params = HttpRequestParams::new();
         self.execute(&self.user_endpoint, &params, Some(token.as_str()))
     }
@@ -124,7 +133,7 @@ impl super::Backend for JwtBackend {
             return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
         }
 
-        let token = c_string(request.username);
+        let token = ffi::c_string_or_empty(request.username);
 
         // Optional superuser checks run before the ACL-specific call for parity
         // with the HTTP backend and the historical plugin behavior.
@@ -142,8 +151,8 @@ impl super::Backend for JwtBackend {
         }
 
         let mut params = HttpRequestParams::new();
-        params.push("clientid", c_string(request.client_id));
-        params.push("topic", c_string(request.topic));
+        params.push("clientid", ffi::c_string_or_empty(request.client_id));
+        params.push("topic", ffi::c_string_or_empty(request.topic));
         params.push("acc", request.access.to_string());
 
         self.execute(&self.acl_endpoint, &params, Some(token.as_str()))
@@ -212,18 +221,9 @@ fn sanitize_header_value(value: &str) -> String {
 }
 
 fn option_true(value: Option<&str>) -> bool {
-    value.is_some_and(|raw| raw == "1" || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("yes"))
-}
-
-fn c_string(ptr: *const libc::c_char) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-
-    // SAFETY: C shim passes valid NUL-terminated pointers for callback request fields.
-    unsafe { std::ffi::CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned()
+    value.is_some_and(|raw| {
+        raw == "1" || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("yes")
+    })
 }
 
 #[cfg(test)]
@@ -343,7 +343,10 @@ mod tests {
         let result = backend.auth_user(&request);
         let calls = take_calls();
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/jwt/user");
         assert_eq!(calls[0].bearer_token, Some("jwt-token".to_string()));
@@ -374,7 +377,10 @@ mod tests {
         let result = backend.auth_acl(&request);
         let calls = take_calls();
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/jwt/superuser");
         assert_eq!(calls[0].bearer_token, Some("jwt-token".to_string()));
@@ -408,7 +414,10 @@ mod tests {
         let result = backend.auth_acl(&request);
         let calls = take_calls();
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].uri, "/jwt/superuser");
         assert_eq!(calls[1].uri, "/jwt/acl");
@@ -444,14 +453,20 @@ mod tests {
 
         let result = backend.auth_acl(&request);
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
         assert!(take_calls().is_empty());
     }
 
     #[test]
     fn parse_user_agent_strips_control_characters() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(parse_user_agent(Some("custom\r\nagent\u{7f}"), Some("2.1.0")), "customagent");
+        assert_eq!(
+            parse_user_agent(Some("custom\r\nagent\u{7f}"), Some("2.1.0")),
+            "customagent"
+        );
         assert_eq!(parse_user_agent(None, Some("2.1\r\n.0")), "mosquitto-2.1.0");
     }
 
@@ -477,8 +492,14 @@ mod tests {
             client_id: client_id.as_ptr(),
         };
 
-        assert_eq!(backend.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
-        assert_eq!(backend.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            backend.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
+        assert_eq!(
+            backend.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
 
         let calls = take_calls();
         assert_eq!(calls.len(), 2);

@@ -5,8 +5,9 @@
 //! opaque handle passed over the C ABI.
 
 use std::collections::HashMap;
-use std::ffi::{CStr, CString};
-use std::sync::{Condvar, Mutex};
+use std::ffi::CString;
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use hex::encode as hex_encode;
@@ -43,6 +44,12 @@ struct LogSink {
     userdata: *mut c_void,
 }
 
+// SAFETY: `userdata` is an opaque pointer owned by the C shim, and this struct
+// only moves/copies the pointer value while callback invocation remains
+// synchronized through `log_sink: Mutex<LogSink>`.
+unsafe impl Send for LogSink {}
+unsafe impl Sync for LogSink {}
+
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum CacheBucket {
     AuthUser,
@@ -60,7 +67,16 @@ struct CacheEntry {
 struct CacheState {
     auth_user_cache: HashMap<String, CacheEntry>,
     auth_acl_cache: HashMap<String, CacheEntry>,
-    last_sweep: Instant,
+}
+
+#[derive(Default)]
+struct JanitorState {
+    shutdown: bool,
+}
+
+struct JanitorControl {
+    state: Mutex<JanitorState>,
+    wake: Condvar,
 }
 
 // This is the single object referenced through the opaque C handle.
@@ -74,8 +90,9 @@ pub struct RustAuthCoreHandle {
     acl_cache_seconds: i32,
     auth_jitter_seconds: i32,
     acl_jitter_seconds: i32,
-    cache_sweep_interval: Duration,
-    cache_state: Mutex<CacheState>,
+    cache_state: Arc<RwLock<CacheState>>,
+    janitor_control: Arc<JanitorControl>,
+    janitor_handle: Option<JoinHandle<()>>,
     log_level: ffi::rust_auth_log_level,
     log_to_broker: bool,
     log_to_stderr: bool,
@@ -93,14 +110,15 @@ impl RustAuthCoreHandle {
 
         let auth_cache_seconds = parsed_config.auth_cache_seconds.max(0);
         let acl_cache_seconds = parsed_config.acl_cache_seconds.max(0);
-        let auth_jitter_seconds = parsed_config.auth_jitter_seconds.clamp(0, auth_cache_seconds);
+        let auth_jitter_seconds = parsed_config
+            .auth_jitter_seconds
+            .clamp(0, auth_cache_seconds);
         let acl_jitter_seconds = parsed_config.acl_jitter_seconds.clamp(0, acl_cache_seconds);
-        let sweep_minutes = parsed_config.cache_sweep_minutes.clamp(1, 10) as u64;
+        let sweep_minutes = parsed_config.cache_sweep_minutes.clamp(5, 120) as u64;
 
         let mut cache_state = CacheState {
             auth_user_cache: HashMap::new(),
             auth_acl_cache: HashMap::new(),
-            last_sweep: Instant::now(),
         };
 
         // `cache_reset` exists for parity with the original plugin. On a fresh
@@ -109,6 +127,22 @@ impl RustAuthCoreHandle {
             cache_state.auth_user_cache.clear();
             cache_state.auth_acl_cache.clear();
         }
+
+        let cache_state = Arc::new(RwLock::new(cache_state));
+        let janitor_control = Arc::new(JanitorControl {
+            state: Mutex::new(JanitorState::default()),
+            wake: Condvar::new(),
+        });
+        let cache_sweep_interval = Duration::from_secs(sweep_minutes * 60);
+        let janitor_handle = if parsed_config.cache_enabled {
+            Some(Self::spawn_janitor(
+                Arc::clone(&cache_state),
+                cache_sweep_interval,
+                Arc::clone(&janitor_control),
+            ))
+        } else {
+            None
+        };
 
         Ok(Self {
             runtime: Mutex::new(RuntimeState {
@@ -123,8 +157,9 @@ impl RustAuthCoreHandle {
             acl_cache_seconds,
             auth_jitter_seconds,
             acl_jitter_seconds,
-            cache_sweep_interval: Duration::from_secs(sweep_minutes * 60),
-            cache_state: Mutex::new(cache_state),
+            cache_state,
+            janitor_control,
+            janitor_handle,
             log_level: parsed_config.log_level,
             log_to_broker: parsed_config.log_to_broker,
             log_to_stderr: parsed_config.log_to_stderr,
@@ -146,25 +181,67 @@ impl RustAuthCoreHandle {
         log_level: ffi::rust_auth_log_level,
         log_to_broker: bool,
     ) -> Self {
+        Self::from_backend_for_tests_with_janitor(
+            backend,
+            cache_enabled,
+            cache_refresh,
+            auth_cache_seconds,
+            acl_cache_seconds,
+            log_level,
+            log_to_broker,
+            Duration::from_secs(60),
+            1,
+            false,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_backend_for_tests_with_janitor(
+        backend: Box<dyn Backend>,
+        cache_enabled: bool,
+        cache_refresh: bool,
+        auth_cache_seconds: i32,
+        acl_cache_seconds: i32,
+        log_level: ffi::rust_auth_log_level,
+        log_to_broker: bool,
+        cache_sweep_interval: Duration,
+        shutdown_timeout_ms: i32,
+        janitor_enabled: bool,
+    ) -> Self {
+        let cache_state = Arc::new(RwLock::new(CacheState {
+            auth_user_cache: HashMap::new(),
+            auth_acl_cache: HashMap::new(),
+        }));
+        let janitor_control = Arc::new(JanitorControl {
+            state: Mutex::new(JanitorState::default()),
+            wake: Condvar::new(),
+        });
+        let janitor_handle = if janitor_enabled && cache_enabled {
+            Some(Self::spawn_janitor(
+                Arc::clone(&cache_state),
+                cache_sweep_interval,
+                Arc::clone(&janitor_control),
+            ))
+        } else {
+            None
+        };
+
         Self {
             runtime: Mutex::new(RuntimeState {
                 lifecycle: Lifecycle::Running,
                 active_callbacks: 0,
             }),
             lifecycle_cv: Condvar::new(),
-            shutdown_timeout_ms: 1,
+            shutdown_timeout_ms: shutdown_timeout_ms.max(1),
             cache_enabled,
             cache_refresh,
             auth_cache_seconds,
             acl_cache_seconds,
             auth_jitter_seconds: 0,
             acl_jitter_seconds: 0,
-            cache_sweep_interval: Duration::from_secs(60),
-            cache_state: Mutex::new(CacheState {
-                auth_user_cache: HashMap::new(),
-                auth_acl_cache: HashMap::new(),
-                last_sweep: Instant::now(),
-            }),
+            cache_state,
+            janitor_control,
+            janitor_handle,
             log_level,
             log_to_broker,
             log_to_stderr: false,
@@ -213,10 +290,13 @@ impl RustAuthCoreHandle {
         if state.active_callbacks == 0 {
             self.lifecycle_cv.notify_all();
         }
+
+        drop(state);
+        self.signal_janitor_shutdown();
     }
 
     /// Waits for active callbacks to drain, then runs backend cleanup exactly once.
-    pub fn destroy_wait(self) {
+    pub fn destroy_wait(mut self) {
         // Consume the handle so no more Rust-side references can exist while we
         // wait for callbacks to drain and then run backend cleanup exactly once.
         let deadline = Instant::now() + Duration::from_millis(self.shutdown_timeout_ms as u64);
@@ -241,12 +321,73 @@ impl RustAuthCoreHandle {
         }
 
         state.lifecycle = Lifecycle::Stopped;
+        drop(state);
+
+        self.signal_janitor_shutdown();
+        if let Some(handle) = self.janitor_handle.take() {
+            let _ = handle.join();
+        }
 
         self.backend.cleanup();
     }
 
+    fn signal_janitor_shutdown(&self) {
+        let mut state = self
+            .janitor_control
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        state.shutdown = true;
+        self.janitor_control.wake.notify_all();
+    }
+
+    fn spawn_janitor(
+        cache_state: Arc<RwLock<CacheState>>,
+        cache_sweep_interval: Duration,
+        janitor_control: Arc<JanitorControl>,
+    ) -> JoinHandle<()> {
+        thread::spawn(move || loop {
+            let mut state = janitor_control
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if state.shutdown {
+                break;
+            }
+
+            let (new_state, wait_result) = janitor_control
+                .wake
+                .wait_timeout(state, cache_sweep_interval)
+                .unwrap_or_else(|e| e.into_inner());
+            state = new_state;
+
+            if state.shutdown {
+                break;
+            }
+
+            if !wait_result.timed_out() {
+                continue;
+            }
+
+            drop(state);
+
+            let now = Instant::now();
+            let mut cache_state = cache_state.write().unwrap_or_else(|e| e.into_inner());
+            cache_state
+                .auth_user_cache
+                .retain(|_, entry| entry.expires_at > now);
+            cache_state
+                .auth_acl_cache
+                .retain(|_, entry| entry.expires_at > now);
+        })
+    }
+
     /// Updates the broker log sink used when `log_to_broker` is enabled.
-    pub fn set_log_callback(&self, callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) {
+    pub fn set_log_callback(
+        &self,
+        callback: ffi::rust_auth_log_callback_fn,
+        userdata: *mut c_void,
+    ) {
         let mut sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
         sink.callback = callback;
         sink.userdata = userdata;
@@ -266,15 +407,20 @@ impl RustAuthCoreHandle {
     }
 
     /// Emits a formatted log message to the configured broker and/or stderr sinks.
-    pub fn log_message(&self, level: ffi::rust_auth_log_level, component: *const c_char, message: *const c_char) {
+    pub fn log_message(
+        &self,
+        level: ffi::rust_auth_log_level,
+        component: *const c_char,
+        message: *const c_char,
+    ) {
         if !self.level_enabled(level) {
             return;
         }
 
         // Replace embedded NULs before forwarding to C APIs or stderr so the log
         // sink never observes truncated or malformed lines.
-        let component_text = c_string_or_empty(component);
-        let message_text = c_string_or_empty(message);
+        let component_text = ffi::c_string_lossy_or_empty(component);
+        let message_text = ffi::c_string_lossy_or_empty(message);
         let line = format!("[{}] {}", component_text, message_text).replace('\0', " ");
 
         let (callback, userdata) = {
@@ -300,7 +446,10 @@ impl RustAuthCoreHandle {
     }
 
     /// Authorizes a username/password request, consulting the auth-user cache when enabled.
-    pub fn auth_user(&self, request: &ffi::rust_auth_auth_user_request) -> ffi::rust_auth_auth_result {
+    pub fn auth_user(
+        &self,
+        request: &ffi::rust_auth_auth_user_request,
+    ) -> ffi::rust_auth_auth_result {
         let state = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if state.lifecycle != Lifecycle::Running {
             return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
@@ -311,9 +460,12 @@ impl RustAuthCoreHandle {
         // outcomes so transient backend failures do not get amplified.
         if self.cache_enabled {
             let cache_key = make_auth_user_cache_map_key(request);
-            if let Some(result) =
-                self.cache_lookup(CacheBucket::AuthUser, &cache_key, self.auth_cache_seconds, self.auth_jitter_seconds)
-            {
+            if let Some(result) = self.cache_lookup(
+                CacheBucket::AuthUser,
+                &cache_key,
+                self.auth_cache_seconds,
+                self.auth_jitter_seconds,
+            ) {
                 return result;
             }
 
@@ -332,7 +484,10 @@ impl RustAuthCoreHandle {
     }
 
     /// Authorizes an ACL request, consulting the ACL cache when enabled.
-    pub fn auth_acl(&self, request: &ffi::rust_auth_auth_acl_request) -> ffi::rust_auth_auth_result {
+    pub fn auth_acl(
+        &self,
+        request: &ffi::rust_auth_auth_acl_request,
+    ) -> ffi::rust_auth_auth_result {
         let state = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
         if state.lifecycle != Lifecycle::Running {
             return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
@@ -346,9 +501,12 @@ impl RustAuthCoreHandle {
 
         if self.cache_enabled {
             let cache_key = make_auth_acl_cache_map_key(request);
-            if let Some(result) =
-                self.cache_lookup(CacheBucket::AuthAcl, &cache_key, self.acl_cache_seconds, self.acl_jitter_seconds)
-            {
+            if let Some(result) = self.cache_lookup(
+                CacheBucket::AuthAcl,
+                &cache_key,
+                self.acl_cache_seconds,
+                self.acl_jitter_seconds,
+            ) {
                 return result;
             }
 
@@ -375,23 +533,34 @@ impl RustAuthCoreHandle {
     ) -> Option<ffi::rust_auth_auth_result> {
         let now = Instant::now();
 
-        let mut state = self.cache_state.lock().unwrap_or_else(|e| e.into_inner());
-        self.cache_sweep_if_due(&mut state, now);
+        if self.cache_refresh {
+            let mut state = self.cache_state.write().unwrap_or_else(|e| e.into_inner());
+            let cache = match bucket {
+                CacheBucket::AuthUser => &mut state.auth_user_cache,
+                CacheBucket::AuthAcl => &mut state.auth_acl_cache,
+            };
 
-        let cache = match bucket {
-            CacheBucket::AuthUser => &mut state.auth_user_cache,
-            CacheBucket::AuthAcl => &mut state.auth_acl_cache,
-        };
+            let entry = cache.get_mut(key)?;
+            if entry.expires_at <= now {
+                cache.remove(key);
+                return None;
+            }
 
-        let entry = cache.get_mut(key)?;
-        if entry.expires_at <= now {
-            cache.remove(key);
-            return None;
+            // Refresh-on-hit reproduces the original plugin's sliding-expiry behavior.
+            entry.expires_at =
+                now + self.expiration_with_jitter(expiration_seconds, jitter_seconds);
+            return Some(entry.result);
         }
 
-        // Refresh-on-hit reproduces the original plugin's sliding-expiry behavior.
-        if self.cache_refresh {
-            entry.expires_at = now + self.expiration_with_jitter(expiration_seconds, jitter_seconds);
+        let state = self.cache_state.read().unwrap_or_else(|e| e.into_inner());
+        let cache = match bucket {
+            CacheBucket::AuthUser => &state.auth_user_cache,
+            CacheBucket::AuthAcl => &state.auth_acl_cache,
+        };
+
+        let entry = cache.get(key)?;
+        if entry.expires_at <= now {
+            return None;
         }
 
         Some(entry.result)
@@ -407,8 +576,7 @@ impl RustAuthCoreHandle {
     ) {
         let now = Instant::now();
 
-        let mut state = self.cache_state.lock().unwrap_or_else(|e| e.into_inner());
-        self.cache_sweep_if_due(&mut state, now);
+        let mut state = self.cache_state.write().unwrap_or_else(|e| e.into_inner());
 
         let cache = match bucket {
             CacheBucket::AuthUser => &mut state.auth_user_cache,
@@ -416,7 +584,9 @@ impl RustAuthCoreHandle {
         };
 
         // Errors and disabled-expiry entries are never cached.
-        if result == ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR || expiration_seconds <= 0 {
+        if result == ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+            || expiration_seconds <= 0
+        {
             cache.remove(key);
             return;
         }
@@ -435,18 +605,6 @@ impl RustAuthCoreHandle {
         );
     }
 
-    fn cache_sweep_if_due(&self, state: &mut CacheState, now: Instant) {
-        // Sweep lazily on the request path instead of spawning background threads,
-        // which keeps the FFI surface simple and shutdown deterministic.
-        if now.saturating_duration_since(state.last_sweep) < self.cache_sweep_interval {
-            return;
-        }
-
-        state.auth_user_cache.retain(|_, entry| entry.expires_at > now);
-        state.auth_acl_cache.retain(|_, entry| entry.expires_at > now);
-        state.last_sweep = now;
-    }
-
     fn expiration_with_jitter(&self, expiration_seconds: i32, jitter_seconds: i32) -> Duration {
         // Jitter spreads simultaneous expirations so many cache entries do not all
         // stampede the backend at the same second.
@@ -463,15 +621,6 @@ impl RustAuthCoreHandle {
         let adjusted_seconds = (expiration_seconds + offset).max(0);
         Duration::from_secs(adjusted_seconds as u64)
     }
-}
-
-fn c_string_or_empty(ptr: *const c_char) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-
-    // SAFETY: Caller provides valid NUL-terminated C strings for plugin callbacks.
-    unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
 }
 
 #[cfg(test)]
@@ -495,9 +644,9 @@ fn update_cache_key_hasher(hasher: &mut Sha256, value: &str) {
 fn make_auth_user_cache_key(request: &ffi::rust_auth_auth_user_request) -> String {
     let mut key = String::with_capacity(64);
 
-    let username = c_string_or_empty(request.username);
-    let password = c_string_or_empty(request.password);
-    let client_id = c_string_or_empty(request.client_id);
+    let username = ffi::c_string_or_empty(request.username);
+    let password = ffi::c_string_or_empty(request.password);
+    let client_id = ffi::c_string_or_empty(request.client_id);
     // Hash the password before key assembly so the preimage never appears in the
     // serialized cache key that may live briefly in logs or diagnostics.
     let password_hash = sha256_hex(&password);
@@ -510,17 +659,17 @@ fn make_auth_user_cache_key(request: &ffi::rust_auth_auth_user_request) -> Strin
 }
 
 fn make_auth_user_cache_map_key(request: &ffi::rust_auth_auth_user_request) -> String {
-    let username = c_string_or_empty(request.username);
-    let password = c_string_or_empty(request.password);
-    let client_id = c_string_or_empty(request.client_id);
+    let username = ffi::c_string_lossy_or_empty(request.username);
+    let password = ffi::c_string_lossy_or_empty(request.password);
+    let client_id = ffi::c_string_lossy_or_empty(request.client_id);
     // Hash the password before final key derivation so the preimage never enters
     // the in-memory cache map.
-    let password_hash = sha256_hex(&password);
+    let password_hash = sha256_hex(password.as_ref());
     let mut hasher = Sha256::new();
 
-    update_cache_key_hasher(&mut hasher, &username);
+    update_cache_key_hasher(&mut hasher, username.as_ref());
     update_cache_key_hasher(&mut hasher, &password_hash);
-    update_cache_key_hasher(&mut hasher, &client_id);
+    update_cache_key_hasher(&mut hasher, client_id.as_ref());
 
     hex_encode(hasher.finalize())
 }
@@ -529,9 +678,9 @@ fn make_auth_user_cache_map_key(request: &ffi::rust_auth_auth_user_request) -> S
 fn make_auth_acl_cache_key(request: &ffi::rust_auth_auth_acl_request) -> String {
     let mut key = String::with_capacity(64);
 
-    let username = c_string_or_empty(request.username);
-    let client_id = c_string_or_empty(request.client_id);
-    let topic = c_string_or_empty(request.topic);
+    let username = ffi::c_string_or_empty(request.username);
+    let client_id = ffi::c_string_or_empty(request.client_id);
+    let topic = ffi::c_string_or_empty(request.topic);
     let access = request.access.to_string();
 
     append_cache_key_field(&mut key, &username);
@@ -543,15 +692,15 @@ fn make_auth_acl_cache_key(request: &ffi::rust_auth_auth_acl_request) -> String 
 }
 
 fn make_auth_acl_cache_map_key(request: &ffi::rust_auth_auth_acl_request) -> String {
-    let username = c_string_or_empty(request.username);
-    let client_id = c_string_or_empty(request.client_id);
-    let topic = c_string_or_empty(request.topic);
+    let username = ffi::c_string_lossy_or_empty(request.username);
+    let client_id = ffi::c_string_lossy_or_empty(request.client_id);
+    let topic = ffi::c_string_lossy_or_empty(request.topic);
     let access = request.access.to_string();
     let mut hasher = Sha256::new();
 
-    update_cache_key_hasher(&mut hasher, &username);
-    update_cache_key_hasher(&mut hasher, &client_id);
-    update_cache_key_hasher(&mut hasher, &topic);
+    update_cache_key_hasher(&mut hasher, username.as_ref());
+    update_cache_key_hasher(&mut hasher, client_id.as_ref());
+    update_cache_key_hasher(&mut hasher, topic.as_ref());
     update_cache_key_hasher(&mut hasher, &access);
 
     hex_encode(hasher.finalize())
@@ -566,9 +715,11 @@ fn sha256_hex(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::ffi::CStr;
     use std::ffi::CString;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::thread;
 
     #[derive(Default)]
     struct MockCounts {
@@ -584,12 +735,18 @@ mod tests {
     }
 
     impl Backend for MockBackend {
-        fn auth_user(&self, _request: &ffi::rust_auth_auth_user_request) -> ffi::rust_auth_auth_result {
+        fn auth_user(
+            &self,
+            _request: &ffi::rust_auth_auth_user_request,
+        ) -> ffi::rust_auth_auth_result {
             self.counts.auth_user.fetch_add(1, Ordering::SeqCst);
             self.auth_user_result
         }
 
-        fn auth_acl(&self, _request: &ffi::rust_auth_auth_acl_request) -> ffi::rust_auth_auth_result {
+        fn auth_acl(
+            &self,
+            _request: &ffi::rust_auth_auth_acl_request,
+        ) -> ffi::rust_auth_auth_result {
             self.counts.auth_acl.fetch_add(1, Ordering::SeqCst);
             self.auth_acl_result
         }
@@ -623,6 +780,34 @@ mod tests {
         (core, counts)
     }
 
+    fn make_core_with_janitor(
+        auth_user_result: ffi::rust_auth_auth_result,
+        auth_acl_result: ffi::rust_auth_auth_result,
+        cache_enabled: bool,
+        cache_refresh: bool,
+        cache_sweep_interval: Duration,
+    ) -> (RustAuthCoreHandle, Arc<MockCounts>) {
+        let counts = Arc::new(MockCounts::default());
+        let backend = Box::new(MockBackend {
+            counts: Arc::clone(&counts),
+            auth_user_result,
+            auth_acl_result,
+        });
+        let core = RustAuthCoreHandle::from_backend_for_tests_with_janitor(
+            backend,
+            cache_enabled,
+            cache_refresh,
+            30,
+            30,
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_DEBUG,
+            false,
+            cache_sweep_interval,
+            1_000,
+            true,
+        );
+        (core, counts)
+    }
+
     fn make_auth_user_request() -> (CString, CString, CString, ffi::rust_auth_auth_user_request) {
         let username = CString::new("alice").expect("cstring");
         let password = CString::new("secret").expect("cstring");
@@ -648,10 +833,18 @@ mod tests {
         (username, client_id, topic, request)
     }
 
-    unsafe extern "C" fn record_log_callback(level: c_int, message: *const c_char, userdata: *mut c_void) {
+    unsafe extern "C" fn record_log_callback(
+        level: c_int,
+        message: *const c_char,
+        userdata: *mut c_void,
+    ) {
         let sink = &*(userdata as *const Mutex<Vec<(c_int, String)>>);
-        let text = unsafe { CStr::from_ptr(message) }.to_string_lossy().into_owned();
-        sink.lock().unwrap_or_else(|e| e.into_inner()).push((level, text));
+        let text = unsafe { CStr::from_ptr(message) }
+            .to_string_lossy()
+            .into_owned();
+        sink.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((level, text));
     }
 
     #[test]
@@ -684,21 +877,30 @@ mod tests {
             access: 2,
         };
 
-        assert_eq!(make_auth_acl_cache_map_key(&request), make_auth_acl_cache_map_key(&request));
+        assert_eq!(
+            make_auth_acl_cache_map_key(&request),
+            make_auth_acl_cache_map_key(&request)
+        );
     }
 
     #[test]
     fn auth_user_cache_map_key_matches_legacy_serialized_shape_hash() {
         let (_username, _password, _client_id, request) = make_auth_user_request();
 
-        assert_eq!(make_auth_user_cache_map_key(&request), sha256_hex(&make_auth_user_cache_key(&request)));
+        assert_eq!(
+            make_auth_user_cache_map_key(&request),
+            sha256_hex(&make_auth_user_cache_key(&request))
+        );
     }
 
     #[test]
     fn auth_acl_cache_map_key_matches_legacy_serialized_shape_hash() {
         let (_username, _client_id, _topic, request) = make_auth_acl_request();
 
-        assert_eq!(make_auth_acl_cache_map_key(&request), sha256_hex(&make_auth_acl_cache_key(&request)));
+        assert_eq!(
+            make_auth_acl_cache_map_key(&request),
+            sha256_hex(&make_auth_acl_cache_key(&request))
+        );
     }
 
     #[test]
@@ -711,8 +913,14 @@ mod tests {
         );
         let (_username, _password, _client_id, request) = make_auth_user_request();
 
-        assert_eq!(core.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
-        assert_eq!(core.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            core.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
+        assert_eq!(
+            core.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(counts.auth_user.load(Ordering::SeqCst), 1);
     }
 
@@ -726,8 +934,14 @@ mod tests {
         );
         let (_username, _password, _client_id, request) = make_auth_user_request();
 
-        assert_eq!(core.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
-        assert_eq!(core.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
+        assert_eq!(
+            core.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
+        assert_eq!(
+            core.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
         assert_eq!(counts.auth_user.load(Ordering::SeqCst), 2);
     }
 
@@ -741,22 +955,40 @@ mod tests {
         );
         let (_username, _password, _client_id, request) = make_auth_user_request();
 
-        assert_eq!(core.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            core.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         let key = make_auth_user_cache_map_key(&request);
         let original_expiry = {
-            let state = core.cache_state.lock().unwrap_or_else(|e| e.into_inner());
-            state.auth_user_cache.get(&key).expect("cache entry").expires_at
+            let state = core.cache_state.read().unwrap_or_else(|e| e.into_inner());
+            state
+                .auth_user_cache
+                .get(&key)
+                .expect("cache entry")
+                .expires_at
         };
 
         {
-            let mut state = core.cache_state.lock().unwrap_or_else(|e| e.into_inner());
-            state.auth_user_cache.get_mut(&key).expect("cache entry").expires_at = Instant::now();
+            let mut state = core.cache_state.write().unwrap_or_else(|e| e.into_inner());
+            state
+                .auth_user_cache
+                .get_mut(&key)
+                .expect("cache entry")
+                .expires_at = Instant::now();
         }
 
-        assert_eq!(core.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            core.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         let refreshed_expiry = {
-            let state = core.cache_state.lock().unwrap_or_else(|e| e.into_inner());
-            state.auth_user_cache.get(&key).expect("cache entry").expires_at
+            let state = core.cache_state.read().unwrap_or_else(|e| e.into_inner());
+            state
+                .auth_user_cache
+                .get(&key)
+                .expect("cache entry")
+                .expires_at
         };
 
         assert!(refreshed_expiry > original_expiry);
@@ -779,7 +1011,10 @@ mod tests {
             access: 2,
         };
 
-        assert_eq!(core.auth_acl(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
+        assert_eq!(
+            core.auth_acl(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
         assert_eq!(counts.auth_acl.load(Ordering::SeqCst), 0);
     }
 
@@ -810,6 +1045,94 @@ mod tests {
         core.destroy_wait();
 
         assert_eq!(counts.cleanup.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn janitor_removes_expired_entries_after_interval() {
+        let (core, _counts) = make_core_with_janitor(
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+            true,
+            false,
+            Duration::from_millis(20),
+        );
+
+        {
+            let mut state = core.cache_state.write().unwrap_or_else(|e| e.into_inner());
+            state.auth_user_cache.insert(
+                "expired-user".to_string(),
+                CacheEntry {
+                    result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+                    expires_at: Instant::now() - Duration::from_secs(1),
+                },
+            );
+            state.auth_acl_cache.insert(
+                "expired-acl".to_string(),
+                CacheEntry {
+                    result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+                    expires_at: Instant::now() - Duration::from_secs(1),
+                },
+            );
+        }
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut swept = false;
+        while Instant::now() < deadline {
+            {
+                let state = core.cache_state.read().unwrap_or_else(|e| e.into_inner());
+                if state.auth_user_cache.is_empty() && state.auth_acl_cache.is_empty() {
+                    swept = true;
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            swept,
+            "janitor did not remove expired entries within one interval"
+        );
+        core.destroy_wait();
+    }
+
+    #[test]
+    fn janitor_exits_promptly_after_begin_shutdown() {
+        let (core, _counts) = make_core_with_janitor(
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+            true,
+            false,
+            Duration::from_secs(30),
+        );
+
+        let janitor = core
+            .janitor_handle
+            .as_ref()
+            .expect("janitor thread should be running");
+        assert!(!janitor.is_finished());
+
+        core.begin_shutdown();
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        let mut stopped = false;
+        while Instant::now() < deadline {
+            if core
+                .janitor_handle
+                .as_ref()
+                .expect("janitor thread should still be present")
+                .is_finished()
+            {
+                stopped = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            stopped,
+            "janitor did not exit promptly after begin_shutdown"
+        );
+        core.destroy_wait();
     }
 
     #[test]
@@ -855,8 +1178,14 @@ mod tests {
         );
         let (_username, _client_id, _topic, request) = make_auth_acl_request();
 
-        assert_eq!(core.auth_acl(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
-        assert_eq!(core.auth_acl(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            core.auth_acl(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
+        assert_eq!(
+            core.auth_acl(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(counts.auth_acl.load(Ordering::SeqCst), 1);
     }
 }

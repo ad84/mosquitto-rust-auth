@@ -26,7 +26,9 @@ pub trait Backend: Send + Sync {
 /// Constructs the configured backend implementation.
 pub fn create_backend(config: &RustAuthConfig) -> Result<Box<dyn Backend>, c_int> {
     match config.backend {
-        BackendKind::Files => files::FilesBackend::new(config).map(|b| Box::new(b) as Box<dyn Backend>),
+        BackendKind::Files => {
+            files::FilesBackend::new(config).map(|b| Box::new(b) as Box<dyn Backend>)
+        }
         BackendKind::Http => Ok(Box::new(http::HttpBackend::new(config))),
         BackendKind::Jwt => Ok(Box::new(jwt::JwtBackend::new(config))),
     }

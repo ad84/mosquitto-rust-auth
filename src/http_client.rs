@@ -154,7 +154,10 @@ fn build_url(endpoint: &HttpEndpoint) -> String {
     // Endpoints store their parts separately because configuration arrives that
     // way from broker options and tests often assert on individual fields.
     let scheme = if endpoint.with_tls { "https" } else { "http" };
-    format!("{scheme}://{}:{}{}", endpoint.host, endpoint.port, endpoint.uri)
+    format!(
+        "{scheme}://{}:{}{}",
+        endpoint.host, endpoint.port, endpoint.uri
+    )
 }
 
 fn build_json_body(params: &HttpRequestParams, empty_as_null: bool) -> Option<String> {
@@ -229,7 +232,10 @@ fn percent_encode(value: &str) -> String {
     serializer.finish()[1..].to_string()
 }
 
-fn parse_success_response(response: ureq::Response, mode: ResponseMode) -> ffi::rust_auth_auth_result {
+fn parse_success_response(
+    response: ureq::Response,
+    mode: ResponseMode,
+) -> ffi::rust_auth_auth_result {
     match mode {
         // Status mode treats any 2xx response as authorization success.
         ResponseMode::Status => ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
@@ -285,14 +291,19 @@ mod tests {
             let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
             let mut buffer = [0_u8; 1024];
             let _ = stream.read(&mut buffer);
-            stream.write_all(response.as_bytes()).expect("write response");
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
             stream.flush().expect("flush response");
         });
 
         (port, handle)
     }
 
-    fn execute_with_response(response: &'static str, mode: ResponseMode) -> ffi::rust_auth_auth_result {
+    fn execute_with_response(
+        response: &'static str,
+        mode: ResponseMode,
+    ) -> ffi::rust_auth_auth_result {
         let (port, handle) = spawn_test_server(response);
         let agent = build_agent(&HttpClientConfig::from_timeout_ms(1_000, true));
         let endpoint = HttpEndpoint {
@@ -351,7 +362,10 @@ mod tests {
 
     #[test]
     fn percent_encode_escapes_reserved_and_control_bytes() {
-        assert_eq!(percent_encode("line\nwith/slash%"), "line%0Awith%2Fslash%25");
+        assert_eq!(
+            percent_encode("line\nwith/slash%"),
+            "line%0Awith%2Fslash%25"
+        );
     }
 
     #[test]
@@ -378,7 +392,10 @@ mod tests {
             ResponseMode::Json,
         );
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
     }
 
     #[test]
@@ -388,6 +405,9 @@ mod tests {
             ResponseMode::Json,
         );
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
     }
 }

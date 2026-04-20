@@ -13,6 +13,7 @@ typedef struct rust_auth_state {
   bool initialized;
   bool basic_auth_registered;
   bool acl_registered;
+  mosquitto_plugin_id_t *identifier;
   /* Owned by the plugin state for the lifetime of the loaded plugin. */
   rust_auth_core_handle *core;
 } rust_auth_state;

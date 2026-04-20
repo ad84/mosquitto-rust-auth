@@ -6,16 +6,13 @@
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
-    build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode, ResponseMode,
+    build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode,
+    ResponseMode,
 };
 
 // Swappable executor hook used by unit tests to observe outbound requests.
-type RequestExecutor = fn(
-    &ureq::Agent,
-    &HttpEndpoint,
-    &HttpRequestParams,
-    Option<&str>,
-) -> ffi::rust_auth_auth_result;
+type RequestExecutor =
+    fn(&ureq::Agent, &HttpEndpoint, &HttpRequestParams, Option<&str>) -> ffi::rust_auth_auth_result;
 
 // Implements the classic username/password remote backend. It delegates all HTTP
 // serialization details to `http_client` and focuses on option mapping.
@@ -46,13 +43,25 @@ impl HttpBackend {
         let response_mode = parse_response_mode(config.option("http_response_mode"));
         let params_mode = parse_params_mode(config.option("http_params_mode"));
         let method = parse_method(config.option("http_method"));
-        let user_agent = parse_user_agent(config.option("http_user_agent"), config.broker_version.as_deref());
+        let user_agent = parse_user_agent(
+            config.option("http_user_agent"),
+            config.broker_version.as_deref(),
+        );
 
         let host = config.option("http_host").unwrap_or_default().to_string();
         let port = config.option("http_port").unwrap_or_default().to_string();
-        let user_uri = config.option("http_getuser_uri").unwrap_or_default().to_string();
-        let acl_uri = config.option("http_aclcheck_uri").unwrap_or_default().to_string();
-        let superuser_uri = config.option("http_superuser_uri").unwrap_or_default().to_string();
+        let user_uri = config
+            .option("http_getuser_uri")
+            .unwrap_or_default()
+            .to_string();
+        let acl_uri = config
+            .option("http_aclcheck_uri")
+            .unwrap_or_default()
+            .to_string();
+        let superuser_uri = config
+            .option("http_superuser_uri")
+            .unwrap_or_default()
+            .to_string();
 
         let user_endpoint = HttpEndpoint {
             host: host.clone(),
@@ -116,9 +125,9 @@ impl super::Backend for HttpBackend {
     fn auth_user(&self, request: &ffi::rust_auth_auth_user_request) -> ffi::rust_auth_auth_result {
         // Match the parameter names the existing HTTP fixtures and broker plugin expect.
         let mut params = HttpRequestParams::new();
-        params.push("username", c_string(request.username));
-        params.push("password", c_string(request.password));
-        params.push("clientid", c_string(request.client_id));
+        params.push("username", ffi::c_string_or_empty(request.username));
+        params.push("password", ffi::c_string_or_empty(request.password));
+        params.push("clientid", ffi::c_string_or_empty(request.client_id));
 
         self.execute(&self.user_endpoint, &params, None)
     }
@@ -132,7 +141,7 @@ impl super::Backend for HttpBackend {
         // errors before the backend attempts the more specific ACL call.
         if let Some(superuser_endpoint) = &self.superuser_endpoint {
             let mut params = HttpRequestParams::new();
-            params.push("username", c_string(request.username));
+            params.push("username", ffi::c_string_or_empty(request.username));
             let result = self.execute(superuser_endpoint, &params, None);
 
             if matches!(
@@ -145,9 +154,9 @@ impl super::Backend for HttpBackend {
         }
 
         let mut params = HttpRequestParams::new();
-        params.push("username", c_string(request.username));
-        params.push("clientid", c_string(request.client_id));
-        params.push("topic", c_string(request.topic));
+        params.push("username", ffi::c_string_or_empty(request.username));
+        params.push("clientid", ffi::c_string_or_empty(request.client_id));
+        params.push("topic", ffi::c_string_or_empty(request.topic));
         params.push("acc", request.access.to_string());
 
         self.execute(&self.acl_endpoint, &params, None)
@@ -216,18 +225,9 @@ fn sanitize_header_value(value: &str) -> String {
 }
 
 fn option_true(value: Option<&str>) -> bool {
-    value.is_some_and(|raw| raw == "1" || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("yes"))
-}
-
-fn c_string(ptr: *const libc::c_char) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-
-    // SAFETY: C shim passes valid NUL-terminated pointers for callback request fields.
-    unsafe { std::ffi::CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned()
+    value.is_some_and(|raw| {
+        raw == "1" || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("yes")
+    })
 }
 
 #[cfg(test)]
@@ -347,7 +347,10 @@ mod tests {
         let result = backend.auth_user(&request);
         let calls = take_calls();
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/user");
         assert_eq!(calls[0].bearer_token, None);
@@ -385,10 +388,16 @@ mod tests {
         let result = backend.auth_acl(&request);
         let calls = take_calls();
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/superuser");
-        assert_eq!(calls[0].params, vec![("username".to_string(), "alice".to_string())]);
+        assert_eq!(
+            calls[0].params,
+            vec![("username".to_string(), "alice".to_string())]
+        );
     }
 
     #[test]
@@ -418,7 +427,10 @@ mod tests {
         let result = backend.auth_acl(&request);
         let calls = take_calls();
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].uri, "/superuser");
         assert_eq!(calls[1].uri, "/acl");
@@ -454,14 +466,20 @@ mod tests {
 
         let result = backend.auth_acl(&request);
 
-        assert_eq!(result, ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
         assert!(take_calls().is_empty());
     }
 
     #[test]
     fn parse_user_agent_strips_control_characters() {
         let _guard = test_lock().lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(parse_user_agent(Some("custom\r\nagent\u{7f}"), Some("2.1.0")), "customagent");
+        assert_eq!(
+            parse_user_agent(Some("custom\r\nagent\u{7f}"), Some("2.1.0")),
+            "customagent"
+        );
         assert_eq!(parse_user_agent(None, Some("2.1\r\n.0")), "mosquitto-2.1.0");
     }
 
@@ -487,8 +505,14 @@ mod tests {
             client_id: client_id.as_ptr(),
         };
 
-        assert_eq!(backend.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
-        assert_eq!(backend.auth_user(&request), ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
+        assert_eq!(
+            backend.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
+        assert_eq!(
+            backend.auth_user(&request),
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+        );
 
         let calls = take_calls();
         assert_eq!(calls.len(), 2);

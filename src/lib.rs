@@ -14,10 +14,12 @@ mod http_client;
 use core::RustAuthCoreHandle;
 
 use libc::c_void;
+use std::panic::{self, AssertUnwindSafe};
 
 use crate::ffi::{
-    rust_auth_auth_acl_request, rust_auth_auth_result, rust_auth_auth_user_request, rust_auth_core_config,
-    rust_auth_core_handle, rust_auth_log_callback_fn, rust_auth_log_level, MOSQ_ERR_INVAL, MOSQ_ERR_SUCCESS,
+    rust_auth_auth_acl_request, rust_auth_auth_result, rust_auth_auth_user_request,
+    rust_auth_core_config, rust_auth_core_handle, rust_auth_log_callback_fn, rust_auth_log_level,
+    MOSQ_ERR_INVAL, MOSQ_ERR_SUCCESS,
 };
 
 // The Rust crate exports the exact C ABI surface the shim expects. Each entry
@@ -32,34 +34,54 @@ fn as_handle<'a>(handle: *mut rust_auth_core_handle) -> Option<&'a RustAuthCoreH
     Some(unsafe { &*(handle as *mut RustAuthCoreHandle) })
 }
 
+fn ffi_catch_or<T, F>(default: T, f: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
+}
+
+fn ffi_catch_void<F>(f: F)
+where
+    F: FnOnce(),
+{
+    let _ = panic::catch_unwind(AssertUnwindSafe(f));
+}
+
 #[no_mangle]
 /// Marks the beginning of a broker callback so shutdown can wait for in-flight work.
 pub extern "C" fn rust_auth_core_enter_callback(handle: *mut rust_auth_core_handle) -> bool {
-    let Some(handle) = as_handle(handle) else {
-        return false;
-    };
+    ffi_catch_or(false, || {
+        let Some(handle) = as_handle(handle) else {
+            return false;
+        };
 
-    handle.enter_callback()
+        handle.enter_callback()
+    })
 }
 
 #[no_mangle]
 /// Releases a callback slot previously acquired with `rust_auth_core_enter_callback`.
 pub extern "C" fn rust_auth_core_leave_callback(handle: *mut rust_auth_core_handle) {
-    let Some(handle) = as_handle(handle) else {
-        return;
-    };
+    ffi_catch_void(|| {
+        let Some(handle) = as_handle(handle) else {
+            return;
+        };
 
-    handle.leave_callback();
+        handle.leave_callback();
+    });
 }
 
 #[no_mangle]
 /// Switches the core into shutdown mode so new callbacks are rejected.
 pub extern "C" fn rust_auth_core_begin_shutdown(handle: *mut rust_auth_core_handle) {
-    let Some(handle) = as_handle(handle) else {
-        return;
-    };
+    ffi_catch_void(|| {
+        let Some(handle) = as_handle(handle) else {
+            return;
+        };
 
-    handle.begin_shutdown();
+        handle.begin_shutdown();
+    });
 }
 
 #[no_mangle]
@@ -69,11 +91,13 @@ pub extern "C" fn rust_auth_core_set_log_callback(
     callback: rust_auth_log_callback_fn,
     userdata: *mut c_void,
 ) {
-    let Some(handle) = as_handle(handle) else {
-        return;
-    };
+    ffi_catch_void(|| {
+        let Some(handle) = as_handle(handle) else {
+            return;
+        };
 
-    handle.set_log_callback(callback, userdata);
+        handle.set_log_callback(callback, userdata);
+    });
 }
 
 #[no_mangle]
@@ -84,11 +108,13 @@ pub extern "C" fn rust_auth_core_log(
     component: *const libc::c_char,
     message: *const libc::c_char,
 ) {
-    let Some(handle) = as_handle(handle) else {
-        return;
-    };
+    ffi_catch_void(|| {
+        let Some(handle) = as_handle(handle) else {
+            return;
+        };
 
-    handle.log_message(level, component, message);
+        handle.log_message(level, component, message);
+    });
 }
 
 #[no_mangle]
@@ -97,25 +123,27 @@ pub extern "C" fn rust_auth_core_create(
     config: *const rust_auth_core_config,
     handle_out: *mut *mut rust_auth_core_handle,
 ) -> libc::c_int {
-    if config.is_null() || handle_out.is_null() {
-        return MOSQ_ERR_INVAL;
-    }
+    ffi_catch_or(MOSQ_ERR_INVAL, || {
+        if config.is_null() || handle_out.is_null() {
+            return MOSQ_ERR_INVAL;
+        }
 
-    // Construction parses and validates all plugin options up front so later
-    // callbacks can stay on the fast path.
-    // SAFETY: pointers validated above and owned by C shim for the duration of this call.
-    let core = match unsafe { RustAuthCoreHandle::new(&*config) } {
-        Ok(core) => core,
-        Err(rc) => return rc,
-    };
-    let raw = Box::into_raw(Box::new(core)) as *mut rust_auth_core_handle;
+        // Construction parses and validates all plugin options up front so later
+        // callbacks can stay on the fast path.
+        // SAFETY: pointers validated above and owned by C shim for the duration of this call.
+        let core = match unsafe { RustAuthCoreHandle::new(&*config) } {
+            Ok(core) => core,
+            Err(rc) => return rc,
+        };
+        let raw = Box::into_raw(Box::new(core)) as *mut rust_auth_core_handle;
 
-    // SAFETY: handle_out validated above.
-    unsafe {
-        *handle_out = raw;
-    }
+        // SAFETY: handle_out validated above.
+        unsafe {
+            *handle_out = raw;
+        }
 
-    MOSQ_ERR_SUCCESS
+        MOSQ_ERR_SUCCESS
+    })
 }
 
 #[no_mangle]
@@ -125,22 +153,24 @@ pub extern "C" fn rust_auth_core_auth_user(
     request: *const rust_auth_auth_user_request,
     result_out: *mut rust_auth_auth_result,
 ) -> libc::c_int {
-    // The C ABI returns a transport-style status code and writes the auth result
-    // through an out-pointer to match Mosquitto's plugin calling convention.
-    if request.is_null() || result_out.is_null() {
-        return MOSQ_ERR_INVAL;
-    }
+    ffi_catch_or(MOSQ_ERR_INVAL, || {
+        // The C ABI returns a transport-style status code and writes the auth result
+        // through an out-pointer to match Mosquitto's plugin calling convention.
+        if request.is_null() || result_out.is_null() {
+            return MOSQ_ERR_INVAL;
+        }
 
-    let Some(handle) = as_handle(handle) else {
-        return MOSQ_ERR_INVAL;
-    };
+        let Some(handle) = as_handle(handle) else {
+            return MOSQ_ERR_INVAL;
+        };
 
-    // SAFETY: request/result pointers validated above.
-    unsafe {
-        *result_out = handle.auth_user(&*request);
-    }
+        // SAFETY: request/result pointers validated above.
+        unsafe {
+            *result_out = handle.auth_user(&*request);
+        }
 
-    MOSQ_ERR_SUCCESS
+        MOSQ_ERR_SUCCESS
+    })
 }
 
 #[no_mangle]
@@ -150,34 +180,38 @@ pub extern "C" fn rust_auth_core_auth_acl(
     request: *const rust_auth_auth_acl_request,
     result_out: *mut rust_auth_auth_result,
 ) -> libc::c_int {
-    if request.is_null() || result_out.is_null() {
-        return MOSQ_ERR_INVAL;
-    }
+    ffi_catch_or(MOSQ_ERR_INVAL, || {
+        if request.is_null() || result_out.is_null() {
+            return MOSQ_ERR_INVAL;
+        }
 
-    let Some(handle) = as_handle(handle) else {
-        return MOSQ_ERR_INVAL;
-    };
+        let Some(handle) = as_handle(handle) else {
+            return MOSQ_ERR_INVAL;
+        };
 
-    // SAFETY: request/result pointers validated above.
-    unsafe {
-        *result_out = handle.auth_acl(&*request);
-    }
+        // SAFETY: request/result pointers validated above.
+        unsafe {
+            *result_out = handle.auth_acl(&*request);
+        }
 
-    MOSQ_ERR_SUCCESS
+        MOSQ_ERR_SUCCESS
+    })
 }
 
 #[no_mangle]
 /// Destroys the opaque core handle after waiting briefly for callbacks to drain.
 pub extern "C" fn rust_auth_core_destroy(handle: *mut rust_auth_core_handle) {
-    if handle.is_null() {
-        return;
-    }
+    ffi_catch_void(|| {
+        if handle.is_null() {
+            return;
+        }
 
-    // Destruction consumes the Box so the core can wait for in-flight callbacks
-    // before backend cleanup runs.
-    // SAFETY: handle was allocated by rust_auth_core_create and has unique ownership here.
-    let core = unsafe { Box::from_raw(handle as *mut RustAuthCoreHandle) };
-    core.destroy_wait();
+        // Destruction consumes the Box so the core can wait for in-flight callbacks
+        // before backend cleanup runs.
+        // SAFETY: handle was allocated by rust_auth_core_create and has unique ownership here.
+        let core = unsafe { Box::from_raw(handle as *mut RustAuthCoreHandle) };
+        core.destroy_wait();
+    });
 }
 
 #[cfg(test)]
@@ -186,8 +220,8 @@ mod tests {
     use crate::backend::Backend;
     use libc::c_int;
     use std::ffi::CString;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     #[derive(Default)]
     struct MockCounts {
@@ -290,7 +324,10 @@ mod tests {
     fn create_rejects_null_inputs() {
         let mut handle_out: *mut rust_auth_core_handle = std::ptr::null_mut();
 
-        assert_eq!(rust_auth_core_create(std::ptr::null(), &mut handle_out), MOSQ_ERR_INVAL);
+        assert_eq!(
+            rust_auth_core_create(std::ptr::null(), &mut handle_out),
+            MOSQ_ERR_INVAL
+        );
         let config = rust_auth_core_config {
             plugin_name: std::ptr::null(),
             plugin_api_version: 1,
@@ -313,7 +350,10 @@ mod tests {
             log_callback: None,
             log_callback_userdata: std::ptr::null_mut(),
         };
-        assert_eq!(rust_auth_core_create(&config, std::ptr::null_mut()), MOSQ_ERR_INVAL);
+        assert_eq!(
+            rust_auth_core_create(&config, std::ptr::null_mut()),
+            MOSQ_ERR_INVAL
+        );
     }
 
     #[test]
@@ -329,7 +369,10 @@ mod tests {
         let config = make_http_create_config(&options, &broker_version);
         let mut handle_out: *mut rust_auth_core_handle = std::ptr::null_mut();
 
-        assert_eq!(rust_auth_core_create(&config, &mut handle_out), MOSQ_ERR_SUCCESS);
+        assert_eq!(
+            rust_auth_core_create(&config, &mut handle_out),
+            MOSQ_ERR_SUCCESS
+        );
         assert!(!handle_out.is_null());
 
         rust_auth_core_destroy(handle_out);
@@ -351,8 +394,14 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
-        assert_eq!(rust_auth_core_auth_user(handle, std::ptr::null(), &mut result), MOSQ_ERR_INVAL);
-        assert_eq!(rust_auth_core_auth_user(handle, &request, std::ptr::null_mut()), MOSQ_ERR_INVAL);
+        assert_eq!(
+            rust_auth_core_auth_user(handle, std::ptr::null(), &mut result),
+            MOSQ_ERR_INVAL
+        );
+        assert_eq!(
+            rust_auth_core_auth_user(handle, &request, std::ptr::null_mut()),
+            MOSQ_ERR_INVAL
+        );
 
         rust_auth_core_destroy(handle);
     }
@@ -373,7 +422,10 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
-        assert_eq!(rust_auth_core_auth_user(handle, &request, &mut result), MOSQ_ERR_SUCCESS);
+        assert_eq!(
+            rust_auth_core_auth_user(handle, &request, &mut result),
+            MOSQ_ERR_SUCCESS
+        );
         assert_eq!(result, rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
         assert_eq!(counts.auth_user.load(Ordering::SeqCst), 1);
 
@@ -398,8 +450,14 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
-        assert_eq!(rust_auth_core_auth_acl(handle, std::ptr::null(), &mut result), MOSQ_ERR_INVAL);
-        assert_eq!(rust_auth_core_auth_acl(handle, &request, std::ptr::null_mut()), MOSQ_ERR_INVAL);
+        assert_eq!(
+            rust_auth_core_auth_acl(handle, std::ptr::null(), &mut result),
+            MOSQ_ERR_INVAL
+        );
+        assert_eq!(
+            rust_auth_core_auth_acl(handle, &request, std::ptr::null_mut()),
+            MOSQ_ERR_INVAL
+        );
 
         rust_auth_core_destroy(handle);
     }
@@ -421,8 +479,14 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
-        assert_eq!(rust_auth_core_auth_acl(handle, &request, &mut result), MOSQ_ERR_SUCCESS);
-        assert_eq!(result, rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED);
+        assert_eq!(
+            rust_auth_core_auth_acl(handle, &request, &mut result),
+            MOSQ_ERR_SUCCESS
+        );
+        assert_eq!(
+            result,
+            rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED
+        );
         assert_eq!(counts.auth_acl.load(Ordering::SeqCst), 1);
 
         rust_auth_core_destroy(handle);

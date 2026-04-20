@@ -323,12 +323,6 @@ static void rust_auth_broker_log_callback(int level, const char *message, void *
   mosquitto_log_printf(level, "%s", message);
 }
 
-/* This plugin currently supports one loaded instance per broker process.
- * Mosquitto callback signatures do not provide per-instance context to resolve
- * multiple plugin identifiers safely from callback paths.
- */
-static mosquitto_plugin_id_t *rust_auth_id = NULL;
-
 static const char *rust_auth_find_opt(const struct mosquitto_opt *options, int option_count, const char *key)
 {
   int i;
@@ -408,7 +402,7 @@ static int rust_auth_parse_core_config(
   config->acl_cache_seconds = 30;
   config->auth_jitter_seconds = 0;
   config->acl_jitter_seconds = 0;
-  config->cache_sweep_minutes = 5;
+  config->cache_sweep_minutes = 30;
   config->log_level = rust_auth_parse_log_level(rust_auth_find_opt_with_alias(options, option_count, "log_level", "rust_auth_log_level"));
   rust_auth_parse_log_dest(
       rust_auth_find_opt_with_alias(options, option_count, "log_dest", "rust_auth_log_dest"),
@@ -430,7 +424,7 @@ static int rust_auth_parse_core_config(
   if (rc != MOSQ_ERR_SUCCESS) {
     return rc;
   }
-  if (config->cache_sweep_minutes <= 0 || config->cache_sweep_minutes > 10) {
+  if (config->cache_sweep_minutes < 5 || config->cache_sweep_minutes > 120) {
     return MOSQ_ERR_INVAL;
   }
 
@@ -694,7 +688,7 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
   }
 
   state->initialized = true;
-  rust_auth_id = identifier;
+  state->identifier = identifier;
   *user_data = state;
 
   mosquitto_plugin_set_info(identifier, config.plugin_name, NULL);
@@ -720,13 +714,13 @@ int mosquitto_plugin_cleanup(void *user_data, struct mosquitto_opt *options, int
       rust_auth_core_begin_shutdown(state->core);
     }
 
-    if (state->acl_registered && rust_auth_id != NULL) {
-      mosquitto_callback_unregister(rust_auth_id, MOSQ_EVT_ACL_CHECK, rust_auth_acl_callback, NULL);
+    if (state->acl_registered && state->identifier != NULL) {
+      mosquitto_callback_unregister(state->identifier, MOSQ_EVT_ACL_CHECK, rust_auth_acl_callback, NULL);
       state->acl_registered = false;
     }
 
-    if (state->basic_auth_registered && rust_auth_id != NULL) {
-      mosquitto_callback_unregister(rust_auth_id, MOSQ_EVT_BASIC_AUTH, rust_auth_basic_auth_callback, NULL);
+    if (state->basic_auth_registered && state->identifier != NULL) {
+      mosquitto_callback_unregister(state->identifier, MOSQ_EVT_BASIC_AUTH, rust_auth_basic_auth_callback, NULL);
       state->basic_auth_registered = false;
     }
 
@@ -735,10 +729,9 @@ int mosquitto_plugin_cleanup(void *user_data, struct mosquitto_opt *options, int
       rust_auth_core_destroy(state->core);
     }
     state->core = NULL;
+    state->identifier = NULL;
     free(state);
   }
-
-  rust_auth_id = NULL;
 
   return MOSQ_ERR_SUCCESS;
 }

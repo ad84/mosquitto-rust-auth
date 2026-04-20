@@ -5,7 +5,6 @@
 //! latency at the cost of requiring a restart to pick up on-disk changes.
 
 use std::collections::HashMap;
-use std::ffi::CStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
@@ -118,18 +117,18 @@ impl FilesBackend {
                 continue;
             }
 
-            let Some(separator) = line.find(':') else {
+            let Some((username, password_hash)) = line.split_once(':') else {
                 continue;
             };
 
-            if line[separator + 1..].contains(':') {
+            if password_hash.contains(':') {
                 continue;
             }
 
-            let username = line[..separator].to_string();
-            let password_hash = line[separator + 1..].to_string();
-
-            self.users.entry(username).or_default().password_hash = password_hash;
+            self.users
+                .entry(username.to_string())
+                .or_default()
+                .password_hash = password_hash.to_string();
         }
 
         Ok(())
@@ -165,7 +164,10 @@ impl FilesBackend {
             let prefix = fields[0];
             if prefix == "user" {
                 user_seen = true;
-                let username = trimmed.strip_prefix("user").map(str::trim).unwrap_or_default();
+                let username = trimmed
+                    .strip_prefix("user")
+                    .map(str::trim)
+                    .unwrap_or_default();
                 if username.is_empty() {
                     return Err(ffi::MOSQ_ERR_INVAL);
                 }
@@ -232,8 +234,8 @@ impl FilesBackend {
 
 impl super::Backend for FilesBackend {
     fn auth_user(&self, request: &ffi::rust_auth_auth_user_request) -> ffi::rust_auth_auth_result {
-        let username = c_string(request.username);
-        let password = c_string(request.password);
+        let username = ffi::c_string_or_empty(request.username);
+        let password = ffi::c_string_or_empty(request.password);
 
         // Unknown users are a normal reject, not an operational failure.
         let Some(user) = self.users.get(&username) else {
@@ -252,9 +254,9 @@ impl super::Backend for FilesBackend {
             return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
         }
 
-        let username = c_string(request.username);
-        let client_id = c_string(request.client_id);
-        let topic = c_string(request.topic);
+        let username = ffi::c_string_or_empty(request.username);
+        let client_id = ffi::c_string_or_empty(request.client_id);
+        let topic = ffi::c_string_or_empty(request.topic);
         let request_access = request.access;
 
         // If no ACL file was configured, the files backend behaves like the C
@@ -412,14 +414,20 @@ fn contains_mqtt_wildcards(value: &str) -> bool {
     value.contains('+') || value.contains('#')
 }
 
-fn pattern_substitution_is_unsafe(topic_pattern: &str, username_has_wildcards: bool, client_id_has_wildcards: bool) -> bool {
+fn pattern_substitution_is_unsafe(
+    topic_pattern: &str,
+    username_has_wildcards: bool,
+    client_id_has_wildcards: bool,
+) -> bool {
     (username_has_wildcards && topic_pattern.contains("%u"))
         || (client_id_has_wildcards && topic_pattern.contains("%c"))
 }
 
 fn substitute_acl_topic(topic_pattern: &str, client_id: &str, username: &str) -> String {
     // Replacement is intentionally literal; MQTT wildcard semantics are handled later by `topic_match`.
-    topic_pattern.replace("%c", client_id).replace("%u", username)
+    topic_pattern
+        .replace("%c", client_id)
+        .replace("%u", username)
 }
 
 fn acl_access_granted(request_access: i32, record_access: i32, topic: &str) -> bool {
@@ -439,42 +447,24 @@ fn topic_match(saved_topic: &str, given_topic: &str) -> bool {
         return true;
     }
 
-    let saved_levels: Vec<&str> = saved_topic.split('/').collect();
-    let given_levels: Vec<&str> = given_topic.split('/').collect();
+    let mut saved_levels = saved_topic.split('/').peekable();
+    let mut given_levels = given_topic.split('/').peekable();
 
-    let mut saved_idx = 0usize;
-    let mut given_idx = 0usize;
-
-    while saved_idx < saved_levels.len() {
-        let saved_level = saved_levels[saved_idx];
+    while let Some(saved_level) = saved_levels.next() {
         if saved_level == "#" {
-            return saved_idx + 1 == saved_levels.len();
+            return saved_levels.peek().is_none();
         }
 
-        if given_idx >= given_levels.len() {
+        let Some(given_level) = given_levels.next() else {
+            return false;
+        };
+
+        if saved_level != "+" && saved_level != given_level {
             return false;
         }
-
-        if saved_level != "+" && saved_level != given_levels[given_idx] {
-            return false;
-        }
-
-        saved_idx += 1;
-        given_idx += 1;
     }
 
-    given_idx == given_levels.len()
-}
-
-fn c_string(ptr: *const libc::c_char) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-
-    // SAFETY: C shim passes valid NUL-terminated pointers for callback request fields.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned()
+    given_levels.next().is_none()
 }
 
 #[cfg(test)]
@@ -503,15 +493,27 @@ mod tests {
         ];
 
         for (saved, given, expected) in cases {
-            assert_eq!(topic_match(saved, given), expected, "saved={saved}, given={given}");
+            assert_eq!(
+                topic_match(saved, given),
+                expected,
+                "saved={saved}, given={given}"
+            );
         }
     }
 
     #[test]
     fn acl_access_rules_match_expected_behavior() {
         assert!(acl_access_granted(MOSQ_ACL_READ, MOSQ_ACL_READ, "a"));
-        assert!(acl_access_granted(MOSQ_ACL_WRITE, RUST_AUTH_ACL_READWRITE, "a"));
-        assert!(acl_access_granted(MOSQ_ACL_SUBSCRIBE, MOSQ_ACL_READ, "topic/1"));
+        assert!(acl_access_granted(
+            MOSQ_ACL_WRITE,
+            RUST_AUTH_ACL_READWRITE,
+            "a"
+        ));
+        assert!(acl_access_granted(
+            MOSQ_ACL_SUBSCRIBE,
+            MOSQ_ACL_READ,
+            "topic/1"
+        ));
         assert!(acl_access_granted(
             MOSQ_ACL_SUBSCRIBE,
             MOSQ_ACL_SUBSCRIBE,
@@ -525,7 +527,11 @@ mod tests {
     fn pattern_substitution_flags_wildcard_identity_inputs() {
         assert!(pattern_substitution_is_unsafe("devices/%u", true, false));
         assert!(pattern_substitution_is_unsafe("clients/%c", false, true));
-        assert!(!pattern_substitution_is_unsafe("devices/static", true, false));
+        assert!(!pattern_substitution_is_unsafe(
+            "devices/static",
+            true,
+            false
+        ));
         assert!(!pattern_substitution_is_unsafe("clients/%u", false, true));
     }
 
