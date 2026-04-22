@@ -9,7 +9,9 @@ pub mod jwt;
 
 use crate::config::{BackendKind, RustAuthConfig};
 use crate::ffi;
+use crate::http_client::TransportDebugLogger;
 use libc::c_int;
+use std::sync::Arc;
 
 // All backend implementations expose the same two Mosquitto callback operations.
 // The core owns lifecycle, caching, and logging; backends only answer auth queries.
@@ -24,12 +26,15 @@ pub trait Backend: Send + Sync {
 
 // Backend selection happens once at startup after configuration validation.
 /// Constructs the configured backend implementation.
-pub fn create_backend(config: &RustAuthConfig) -> Result<Box<dyn Backend>, c_int> {
+pub fn create_backend(
+    config: &RustAuthConfig,
+    transport_logger: Arc<dyn TransportDebugLogger>,
+) -> Result<Box<dyn Backend>, c_int> {
     match config.backend {
         BackendKind::Files => {
             files::FilesBackend::new(config).map(|b| Box::new(b) as Box<dyn Backend>)
         }
-        BackendKind::Http => Ok(Box::new(http::HttpBackend::new(config))),
-        BackendKind::Jwt => Ok(Box::new(jwt::JwtBackend::new(config))),
+        BackendKind::Http => Ok(Box::new(http::HttpBackend::new(config, transport_logger))),
+        BackendKind::Jwt => Ok(Box::new(jwt::JwtBackend::new(config, transport_logger))),
     }
 }

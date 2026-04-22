@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::backend::{self, Backend};
 use crate::config::RustAuthConfig;
 use crate::ffi;
+use crate::http_client::TransportDebugLogger;
 
 const MAX_CACHE_ENTRIES: usize = 65_536;
 const JANITOR_EVICTION_BATCH_SIZE: usize = 4_096;
@@ -51,6 +52,114 @@ struct LogSink {
 // synchronized through `log_sink: Mutex<LogSink>`.
 unsafe impl Send for LogSink {}
 unsafe impl Sync for LogSink {}
+
+struct CoreLogger {
+    level: ffi::rust_auth_log_level,
+    log_to_broker: bool,
+    log_to_stderr: bool,
+    log_sink: Mutex<LogSink>,
+}
+
+impl CoreLogger {
+    fn new(
+        level: ffi::rust_auth_log_level,
+        log_to_broker: bool,
+        log_to_stderr: bool,
+        callback: ffi::rust_auth_log_callback_fn,
+        userdata: *mut c_void,
+    ) -> Self {
+        Self {
+            level,
+            log_to_broker,
+            log_to_stderr,
+            log_sink: Mutex::new(LogSink { callback, userdata }),
+        }
+    }
+
+    fn set_log_callback(&self, callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) {
+        let mut sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
+        sink.callback = callback;
+        sink.userdata = userdata;
+    }
+
+    fn level_enabled(&self, level: ffi::rust_auth_log_level) -> bool {
+        level <= self.level
+    }
+
+    fn map_broker_log_level(level: ffi::rust_auth_log_level) -> c_int {
+        match level {
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_ERROR => ffi::MOSQ_LOG_ERR,
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_WARNING => ffi::MOSQ_LOG_WARNING,
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO => ffi::MOSQ_LOG_INFO,
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_DEBUG => ffi::MOSQ_LOG_DEBUG,
+        }
+    }
+
+    fn log_message(
+        &self,
+        level: ffi::rust_auth_log_level,
+        component: *const c_char,
+        message: *const c_char,
+    ) {
+        if !self.level_enabled(level) {
+            return;
+        }
+
+        // Replace embedded NULs before forwarding to C APIs or stderr so the log
+        // sink never observes truncated or malformed lines.
+        let component_text = ffi::c_string_lossy_or_empty(component);
+        let message_text = ffi::c_string_lossy_or_empty(message);
+        let line = format!("[{}] {}", component_text, message_text).replace('\0', " ");
+
+        let (callback, userdata) = {
+            let sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
+            (sink.callback, sink.userdata)
+        };
+
+        if self.log_to_broker {
+            if let Some(cb) = callback {
+                if let Ok(c_line) = CString::new(line.clone()) {
+                    // SAFETY: Callback pointer is supplied by the C shim, and message pointer
+                    // remains valid for the duration of this call.
+                    unsafe {
+                        cb(Self::map_broker_log_level(level), c_line.as_ptr(), userdata);
+                    }
+                }
+            }
+        }
+
+        if self.log_to_stderr {
+            eprintln!("{}", line);
+        }
+    }
+
+    fn log_text(&self, level: ffi::rust_auth_log_level, component: &str, message: &str) {
+        let component_c = match CString::new(component) {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+        let message_c = match CString::new(message) {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+
+        self.log_message(level, component_c.as_ptr(), message_c.as_ptr());
+    }
+}
+
+impl TransportDebugLogger for CoreLogger {
+    fn is_debug_enabled(&self) -> bool {
+        self.level_enabled(ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_DEBUG)
+    }
+
+    fn debug(&self, message: &str) {
+        self.log_text(
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_DEBUG,
+            "http_transport",
+            message,
+        );
+    }
+}
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum CacheBucket {
@@ -89,12 +198,9 @@ pub struct RustAuthCoreHandle {
     auth_acl_cache: Arc<RwLock<HashMap<String, CacheEntry>>>,
     janitor_control: Arc<JanitorControl>,
     janitor_handle: Option<JoinHandle<()>>,
-    log_level: ffi::rust_auth_log_level,
-    log_to_broker: bool,
-    log_to_stderr: bool,
+    logger: Arc<CoreLogger>,
     auth_cache_full_logged: AtomicBool,
     acl_cache_full_logged: AtomicBool,
-    log_sink: Mutex<LogSink>,
     backend: Box<dyn Backend>,
 }
 
@@ -104,7 +210,15 @@ impl RustAuthCoreHandle {
         // Option parsing and backend construction happen once so callback paths can
         // assume validated configuration and owned strings.
         let parsed_config = RustAuthConfig::from_ffi(config)?;
-        let backend = backend::create_backend(&parsed_config)?;
+        let logger = Arc::new(CoreLogger::new(
+            parsed_config.log_level,
+            parsed_config.log_to_broker,
+            parsed_config.log_to_stderr,
+            config.log_callback,
+            config.log_callback_userdata,
+        ));
+        let transport_logger: Arc<dyn TransportDebugLogger> = logger.clone();
+        let backend = backend::create_backend(&parsed_config, transport_logger)?;
 
         let auth_cache_seconds = parsed_config.auth_cache_seconds.max(0);
         let acl_cache_seconds = parsed_config.acl_cache_seconds.max(0);
@@ -159,15 +273,9 @@ impl RustAuthCoreHandle {
             auth_acl_cache,
             janitor_control,
             janitor_handle,
-            log_level: parsed_config.log_level,
-            log_to_broker: parsed_config.log_to_broker,
-            log_to_stderr: parsed_config.log_to_stderr,
+            logger,
             auth_cache_full_logged: AtomicBool::new(false),
             acl_cache_full_logged: AtomicBool::new(false),
-            log_sink: Mutex::new(LogSink {
-                callback: config.log_callback,
-                userdata: config.log_callback_userdata,
-            }),
             backend,
         })
     }
@@ -225,6 +333,13 @@ impl RustAuthCoreHandle {
         } else {
             None
         };
+        let logger = Arc::new(CoreLogger::new(
+            log_level,
+            log_to_broker,
+            false,
+            None,
+            std::ptr::null_mut(),
+        ));
 
         Self {
             runtime: Mutex::new(RuntimeState {
@@ -243,15 +358,9 @@ impl RustAuthCoreHandle {
             auth_acl_cache,
             janitor_control,
             janitor_handle,
-            log_level,
-            log_to_broker,
-            log_to_stderr: false,
+            logger,
             auth_cache_full_logged: AtomicBool::new(false),
             acl_cache_full_logged: AtomicBool::new(false),
-            log_sink: Mutex::new(LogSink {
-                callback: None,
-                userdata: std::ptr::null_mut(),
-            }),
             backend,
         }
     }
@@ -414,22 +523,7 @@ impl RustAuthCoreHandle {
         callback: ffi::rust_auth_log_callback_fn,
         userdata: *mut c_void,
     ) {
-        let mut sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
-        sink.callback = callback;
-        sink.userdata = userdata;
-    }
-
-    fn level_enabled(&self, level: ffi::rust_auth_log_level) -> bool {
-        level <= self.log_level
-    }
-
-    fn map_broker_log_level(level: ffi::rust_auth_log_level) -> c_int {
-        match level {
-            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_ERROR => ffi::MOSQ_LOG_ERR,
-            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_WARNING => ffi::MOSQ_LOG_WARNING,
-            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO => ffi::MOSQ_LOG_INFO,
-            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_DEBUG => ffi::MOSQ_LOG_DEBUG,
-        }
+        self.logger.set_log_callback(callback, userdata);
     }
 
     /// Emits a formatted log message to the configured broker and/or stderr sinks.
@@ -439,49 +533,11 @@ impl RustAuthCoreHandle {
         component: *const c_char,
         message: *const c_char,
     ) {
-        if !self.level_enabled(level) {
-            return;
-        }
-
-        // Replace embedded NULs before forwarding to C APIs or stderr so the log
-        // sink never observes truncated or malformed lines.
-        let component_text = ffi::c_string_lossy_or_empty(component);
-        let message_text = ffi::c_string_lossy_or_empty(message);
-        let line = format!("[{}] {}", component_text, message_text).replace('\0', " ");
-
-        let (callback, userdata) = {
-            let sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
-            (sink.callback, sink.userdata)
-        };
-
-        if self.log_to_broker {
-            if let Some(cb) = callback {
-                if let Ok(c_line) = CString::new(line.clone()) {
-                    // SAFETY: Callback pointer is supplied by the C shim, and message pointer
-                    // remains valid for the duration of this call.
-                    unsafe {
-                        cb(Self::map_broker_log_level(level), c_line.as_ptr(), userdata);
-                    }
-                }
-            }
-        }
-
-        if self.log_to_stderr {
-            eprintln!("{}", line);
-        }
+        self.logger.log_message(level, component, message);
     }
 
     fn log_text(&self, level: ffi::rust_auth_log_level, component: &str, message: &str) {
-        let component_c = match CString::new(component) {
-            Ok(value) => value,
-            Err(_) => return,
-        };
-        let message_c = match CString::new(message) {
-            Ok(value) => value,
-            Err(_) => return,
-        };
-
-        self.log_message(level, component_c.as_ptr(), message_c.as_ptr());
+        self.logger.log_text(level, component, message);
     }
 
     /// Authorizes a username/password request, consulting the auth-user cache when enabled.

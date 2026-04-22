@@ -177,6 +177,8 @@ Shipped examples: `docker-tests/conf.d/files.conf` and `docker-tests/conf.d/file
 
 Shipped example: `docker-tests/conf.d/http.conf`.
 
+HTTP and JWT remote backends now emit structured transport debug lines when `log_level` is `debug`, including operation label (`auth-user`, `superuser`, `auth-acl`), outbound request summary, encoded payload preview, HTTP status, parsed auth result, and latency.
+
 ### JWT Backend
 
 `auth_opt_backends jwt` and `auth_opt_backends jwt_remote` both select the remote JWT backend.
@@ -200,6 +202,7 @@ Shipped example: `docker-tests/conf.d/http.conf`.
 JWT backend notes:
 
 - The JWT backend forwards the Mosquitto credential as a bearer token to the remote service.
+- Debug transport logs never print full bearer tokens. They log only a short prefix plus total token length.
 - The runtime currently accepts both `jwt` and `jwt_remote` in `backends`, but the shipped example uses `jwt`.
 
 Shipped example: `docker-tests/conf.d/jwt.conf`.

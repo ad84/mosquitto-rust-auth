@@ -7,12 +7,20 @@ use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
     build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode,
-    ResponseMode,
+    ResponseMode, TransportDebugLogger,
 };
+use std::sync::Arc;
 
 // Swappable executor hook used by unit tests to observe outbound requests.
 type RequestExecutor =
-    fn(&ureq::Agent, &HttpEndpoint, &HttpRequestParams, Option<&str>) -> ffi::rust_auth_auth_result;
+    fn(
+        &ureq::Agent,
+        &HttpEndpoint,
+        &HttpRequestParams,
+        Option<&str>,
+        &str,
+        &dyn TransportDebugLogger,
+    ) -> ffi::rust_auth_auth_result;
 
 // JWT mode reuses the HTTP transport layer but treats the incoming username as a
 // bearer token and sends empty bodies for auth-user / superuser probes.
@@ -21,12 +29,13 @@ pub struct JwtBackend {
     user_endpoint: HttpEndpoint,
     superuser_endpoint: Option<HttpEndpoint>,
     acl_endpoint: HttpEndpoint,
+    transport_logger: Arc<dyn TransportDebugLogger>,
     request_executor: RequestExecutor,
 }
 
 impl JwtBackend {
     /// Builds the JWT backend from normalized broker options.
-    pub fn new(config: &RustAuthConfig) -> Self {
+    pub fn new(config: &RustAuthConfig, transport_logger: Arc<dyn TransportDebugLogger>) -> Self {
         // JWT-specific options intentionally mirror the HTTP backend naming while
         // allowing their own timeout and URI set.
         let verify_peer = option_true(config.option("jwt_verify_peer"));
@@ -105,6 +114,7 @@ impl JwtBackend {
             user_endpoint,
             superuser_endpoint,
             acl_endpoint,
+            transport_logger,
             request_executor: execute_request,
         }
     }
@@ -115,8 +125,16 @@ impl JwtBackend {
         endpoint: &HttpEndpoint,
         params: &HttpRequestParams,
         bearer_token: Option<&str>,
+        operation: &str,
     ) -> ffi::rust_auth_auth_result {
-        (self.request_executor)(&self.agent, endpoint, params, bearer_token)
+        (self.request_executor)(
+            &self.agent,
+            endpoint,
+            params,
+            bearer_token,
+            operation,
+            self.transport_logger.as_ref(),
+        )
     }
 }
 
@@ -125,7 +143,7 @@ impl super::Backend for JwtBackend {
         // In JWT mode the broker passes the bearer token through the username field.
         let token = ffi::c_string_or_empty(request.username);
         let params = HttpRequestParams::new();
-        self.execute(&self.user_endpoint, &params, Some(token.as_str()))
+        self.execute(&self.user_endpoint, &params, Some(token.as_str()), "auth-user")
     }
 
     fn auth_acl(&self, request: &ffi::rust_auth_auth_acl_request) -> ffi::rust_auth_auth_result {
@@ -139,7 +157,12 @@ impl super::Backend for JwtBackend {
         // with the HTTP backend and the historical plugin behavior.
         if let Some(superuser_endpoint) = &self.superuser_endpoint {
             let params = HttpRequestParams::new();
-            let result = self.execute(superuser_endpoint, &params, Some(token.as_str()));
+            let result = self.execute(
+                superuser_endpoint,
+                &params,
+                Some(token.as_str()),
+                "superuser",
+            );
 
             if matches!(
                 result,
@@ -155,7 +178,7 @@ impl super::Backend for JwtBackend {
         params.push("topic", ffi::c_string_or_empty(request.topic));
         params.push("acc", request.access.to_string());
 
-        self.execute(&self.acl_endpoint, &params, Some(token.as_str()))
+        self.execute(&self.acl_endpoint, &params, Some(token.as_str()), "auth-acl")
     }
 }
 
@@ -239,8 +262,19 @@ mod tests {
     struct RecordedCall {
         agent_id: usize,
         uri: String,
+        operation: String,
         params: Vec<(String, String)>,
         bearer_token: Option<String>,
+    }
+
+    struct NoopLogger;
+
+    impl TransportDebugLogger for NoopLogger {
+        fn is_debug_enabled(&self) -> bool {
+            false
+        }
+
+        fn debug(&self, _message: &str) {}
     }
 
     #[derive(Default)]
@@ -275,11 +309,14 @@ mod tests {
         endpoint: &HttpEndpoint,
         params: &HttpRequestParams,
         bearer_token: Option<&str>,
+        operation: &str,
+        _logger: &dyn TransportDebugLogger,
     ) -> ffi::rust_auth_auth_result {
         let mut state = recorder().lock().unwrap_or_else(|e| e.into_inner());
         state.calls.push(RecordedCall {
             agent_id: agent as *const ureq::Agent as usize,
             uri: endpoint.uri.clone(),
+            operation: operation.to_string(),
             params: params.pairs.clone(),
             bearer_token: bearer_token.map(str::to_string),
         });
@@ -316,7 +353,7 @@ mod tests {
     }
 
     fn make_backend(options: &[(&str, &str)]) -> JwtBackend {
-        let mut backend = JwtBackend::new(&make_config(options));
+        let mut backend = JwtBackend::new(&make_config(options), Arc::new(NoopLogger));
         backend.request_executor = record_execute;
         backend
     }
@@ -349,6 +386,7 @@ mod tests {
         );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/jwt/user");
+        assert_eq!(calls[0].operation, "auth-user");
         assert_eq!(calls[0].bearer_token, Some("jwt-token".to_string()));
         assert!(calls[0].params.is_empty());
     }
@@ -383,6 +421,7 @@ mod tests {
         );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/jwt/superuser");
+        assert_eq!(calls[0].operation, "superuser");
         assert_eq!(calls[0].bearer_token, Some("jwt-token".to_string()));
         assert!(calls[0].params.is_empty());
     }
@@ -420,7 +459,9 @@ mod tests {
         );
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].uri, "/jwt/superuser");
+        assert_eq!(calls[0].operation, "superuser");
         assert_eq!(calls[1].uri, "/jwt/acl");
+        assert_eq!(calls[1].operation, "auth-acl");
         assert_eq!(calls[1].bearer_token, Some("jwt-token".to_string()));
         assert_eq!(
             calls[1].params,

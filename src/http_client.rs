@@ -19,6 +19,25 @@ const MAX_SUCCESS_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 const MAX_ERROR_RESPONSE_DRAIN_BYTES: u64 = 4 * 1024;
 const HTTP_MAX_IDLE_CONNECTIONS: usize = 128;
 const HTTP_MAX_IDLE_CONNECTIONS_PER_HOST: usize = 32;
+const DEBUG_BODY_PREVIEW_CHARS: usize = 240;
+const DEBUG_TOKEN_PREFIX_CHARS: usize = 12;
+
+// Tiny transport-facing logger interface used by HTTP/JWT backends.
+// Implementations can reuse the core broker sink while keeping this module
+// free of core ownership and callback details.
+pub trait TransportDebugLogger: Send + Sync {
+    fn is_debug_enabled(&self) -> bool;
+    fn debug(&self, message: &str);
+}
+
+pub fn debug_lazy<F>(logger: &dyn TransportDebugLogger, formatter: F)
+where
+    F: FnOnce() -> String,
+{
+    if logger.is_debug_enabled() {
+        logger.debug(&formatter());
+    }
+}
 
 // Mirrors the response-shape variants exposed by the legacy C plugin options.
 // Keeping the enum small lets the backends normalize transport handling here and
@@ -116,9 +135,18 @@ pub fn execute_request(
     endpoint: &HttpEndpoint,
     params: &HttpRequestParams,
     bearer_token: Option<&str>,
+    operation: &str,
+    logger: &dyn TransportDebugLogger,
 ) -> ffi::rust_auth_auth_result {
+    let debug_enabled = logger.is_debug_enabled();
+
     if let Some(token) = bearer_token {
         if !is_safe_header_value(token) {
+            debug_lazy(logger, || {
+                format!(
+                    "op={operation} phase=request result=error detail=unsafe-authorization-header"
+                )
+            });
             return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
         }
     }
@@ -128,15 +156,59 @@ pub fn execute_request(
     let body = match endpoint.params_mode {
         ParamsMode::Json => match build_json_body(params, endpoint.json_empty_as_null) {
             Some(encoded) => encoded,
-            None => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+            None => {
+                debug_lazy(logger, || {
+                    format!(
+                        "op={operation} phase=request result=error detail=request-json-encode-failed"
+                    )
+                });
+                return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
+            }
         },
         ParamsMode::Form => {
             if endpoint.method != "POST" && endpoint.method != "PUT" {
+                debug_lazy(logger, || {
+                    format!(
+                        "op={operation} phase=request result=error detail=form-mode-requires-post-or-put method={}"
+                        , endpoint.method
+                    )
+                });
                 return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
             }
             percent_encode_form(params)
         }
     };
+
+    if debug_enabled {
+        let url = build_url(endpoint);
+        let auth_summary = bearer_token
+            .map(redact_bearer_token)
+            .unwrap_or_else(|| "none".to_string());
+        debug_lazy(logger, || {
+            format!(
+                "op={operation} phase=request method={} url={} params_mode={} response_mode={} auth={}"
+                , endpoint.method,
+                escape_log_value(&url),
+                params_mode_name(endpoint.params_mode),
+                response_mode_name(endpoint.response_mode),
+                auth_summary
+            )
+        });
+
+        let ordered_preview = build_ordered_payload_preview(
+            params,
+            endpoint.params_mode,
+            endpoint.json_empty_as_null,
+        );
+        debug_lazy(logger, || {
+            format!(
+                "op={operation} phase=request payload={}"
+                , truncate_log_value(&ordered_preview, DEBUG_BODY_PREVIEW_CHARS)
+            )
+        });
+    }
+
+    let started = std::time::Instant::now();
 
     let mut request = agent.request(&endpoint.method, &build_url(endpoint));
     match endpoint.params_mode {
@@ -160,16 +232,67 @@ pub fn execute_request(
     // failures from explicit authorization rejections.
     let response = request.send_string(&body);
     match response {
-        Ok(resp) => parse_success_response(resp, endpoint.response_mode),
+        Ok(resp) => {
+            let status = resp.status();
+            let parse = parse_success_response(resp, endpoint.response_mode);
+            if debug_enabled {
+                let elapsed_ms = started.elapsed().as_millis();
+                debug_lazy(logger, || {
+                    let mut line = format!(
+                        "op={operation} phase=response status={} result={} latency_ms={}"
+                        , status,
+                        auth_result_name(parse.result),
+                        elapsed_ms
+                    );
+                    if let Some(detail) = parse.detail {
+                        line.push_str(" detail=");
+                        line.push_str(detail);
+                    }
+                    line
+                });
+            }
+            parse.result
+        }
         Err(ureq::Error::Status(status, resp)) => {
-            drain_error_body(resp);
-            if status >= 500 {
+            let result = if status >= 500 {
                 ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
             } else {
                 ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED
+            };
+
+            if debug_enabled {
+                let error_preview = drain_error_body_preview(resp);
+                let elapsed_ms = started.elapsed().as_millis();
+                debug_lazy(logger, || {
+                    format!(
+                        "op={operation} phase=error status={} result={} latency_ms={} detail={}"
+                        , status,
+                        auth_result_name(result),
+                        elapsed_ms,
+                        truncate_log_value(&error_preview, DEBUG_BODY_PREVIEW_CHARS)
+                    )
+                });
+            } else {
+                drain_error_body(resp);
             }
+
+            result
         }
-        Err(ureq::Error::Transport(_)) => ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+        Err(ureq::Error::Transport(error)) => {
+            let result = ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
+            if debug_enabled {
+                let elapsed_ms = started.elapsed().as_millis();
+                debug_lazy(logger, || {
+                    format!(
+                        "op={operation} phase=error result={} latency_ms={} detail={}"
+                        , auth_result_name(result),
+                        elapsed_ms,
+                        truncate_log_value(&escape_log_value(&error.to_string()), DEBUG_BODY_PREVIEW_CHARS)
+                    )
+                });
+            }
+            result
+        }
     }
 }
 
@@ -252,9 +375,117 @@ fn is_safe_header_value(value: &str) -> bool {
     !value.chars().any(|ch| ch.is_ascii_control())
 }
 
+fn params_mode_name(mode: ParamsMode) -> &'static str {
+    match mode {
+        ParamsMode::Json => "json",
+        ParamsMode::Form => "form",
+    }
+}
+
+fn response_mode_name(mode: ResponseMode) -> &'static str {
+    match mode {
+        ResponseMode::Status => "status",
+        ResponseMode::Text => "text",
+        ResponseMode::Json => "json",
+    }
+}
+
+fn auth_result_name(result: ffi::rust_auth_auth_result) -> &'static str {
+    match result {
+        ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED => "granted",
+        ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED => "rejected",
+        ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR => "error",
+    }
+}
+
+fn truncate_log_value(value: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+
+    let total = value.chars().count();
+    if total <= max_chars {
+        return escape_log_value(value);
+    }
+
+    let prefix: String = value.chars().take(max_chars).collect();
+    format!(
+        "{}...(truncated,total_chars={})",
+        escape_log_value(&prefix),
+        total
+    )
+}
+
+fn escape_log_value(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if ch.is_control() {
+            escaped.push_str(&format!("\\x{:02X}", ch as u32));
+        } else if ch == '\\' {
+            escaped.push_str("\\\\");
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped
+}
+
+fn redact_bearer_token(token: &str) -> String {
+    let total_len = token.chars().count();
+    let visible_prefix_len = if total_len <= 1 {
+        0
+    } else {
+        DEBUG_TOKEN_PREFIX_CHARS.min(total_len.saturating_sub(1))
+    };
+    let prefix: String = token.chars().take(visible_prefix_len).collect();
+    format!(
+        "bearer(prefix={},len={})",
+        escape_log_value(&prefix),
+        total_len
+    )
+}
+
+fn build_ordered_payload_preview(
+    params: &HttpRequestParams,
+    params_mode: ParamsMode,
+    json_empty_as_null: bool,
+) -> String {
+    let mut ordered = params.pairs.clone();
+    ordered.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let ordered_params = HttpRequestParams { pairs: ordered };
+
+    match params_mode {
+        ParamsMode::Json => build_json_body(&ordered_params, json_empty_as_null)
+            .map(|body| escape_log_value(&body))
+            .unwrap_or_else(|| "<json-encode-error>".to_string()),
+        ParamsMode::Form => escape_log_value(&percent_encode_form(&ordered_params)),
+    }
+}
+
 fn drain_error_body(response: ureq::Response) {
     let mut reader = response.into_reader().take(MAX_ERROR_RESPONSE_DRAIN_BYTES);
     let _ = io::copy(&mut reader, &mut io::sink());
+}
+
+fn drain_error_body_preview(response: ureq::Response) -> String {
+    let mut reader = response
+        .into_reader()
+        .take(MAX_ERROR_RESPONSE_DRAIN_BYTES.saturating_add(1));
+    let mut bytes = Vec::new();
+    if reader.read_to_end(&mut bytes).is_err() {
+        return "<error-body-read-failed>".to_string();
+    }
+
+    let was_truncated = bytes.len() > MAX_ERROR_RESPONSE_DRAIN_BYTES as usize;
+    if was_truncated {
+        bytes.truncate(MAX_ERROR_RESPONSE_DRAIN_BYTES as usize);
+    }
+
+    let mut text = escape_log_value(&String::from_utf8_lossy(&bytes));
+    if was_truncated {
+        text.push_str("...(truncated)");
+    }
+    text
 }
 
 fn read_limited_text_body(response: ureq::Response) -> Option<String> {
@@ -331,44 +562,79 @@ fn percent_encode(value: &str) -> String {
     serializer.finish()[1..].to_string()
 }
 
-fn parse_success_response(
-    response: ureq::Response,
-    mode: ResponseMode,
-) -> ffi::rust_auth_auth_result {
+struct ParseSuccessOutcome {
+    result: ffi::rust_auth_auth_result,
+    detail: Option<&'static str>,
+}
+
+fn parse_success_response(response: ureq::Response, mode: ResponseMode) -> ParseSuccessOutcome {
     match mode {
         // Status mode treats any 2xx response as authorization success.
-        ResponseMode::Status => ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+        ResponseMode::Status => ParseSuccessOutcome {
+            result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+            detail: None,
+        },
         ResponseMode::Text => {
             let body = match read_limited_text_body(response) {
                 Some(body) => body,
-                None => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                None => {
+                    return ParseSuccessOutcome {
+                        result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                        detail: Some("text-body-read-failed"),
+                    };
+                }
             };
 
             // The historical plugin contract is intentionally strict here: only
             // the exact string `ok` grants access.
             if body == "ok" {
-                ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
+                ParseSuccessOutcome {
+                    result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+                    detail: None,
+                }
             } else {
-                ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED
+                ParseSuccessOutcome {
+                    result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED,
+                    detail: Some("text-body-not-ok"),
+                }
             }
         }
         ResponseMode::Json => {
             let body = match read_limited_text_body(response) {
                 Some(body) => body,
-                None => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                None => {
+                    return ParseSuccessOutcome {
+                        result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                        detail: Some("json-body-read-failed"),
+                    };
+                }
             };
 
             let parsed = match serde_json::from_str::<Value>(&body) {
                 Ok(parsed) => parsed,
-                Err(_) => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                Err(_) => {
+                    return ParseSuccessOutcome {
+                        result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                        detail: Some("json-parse-failed"),
+                    };
+                }
             };
 
             // JSON mode looks for the smallest possible contract: a top-level
             // boolean `ok` field.
             match parsed.get("ok").and_then(Value::as_bool) {
-                Some(true) => ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
-                Some(false) => ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED,
-                None => ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                Some(true) => ParseSuccessOutcome {
+                    result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+                    detail: None,
+                },
+                Some(false) => ParseSuccessOutcome {
+                    result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED,
+                    detail: None,
+                },
+                None => ParseSuccessOutcome {
+                    result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+                    detail: Some("json-ok-missing-or-invalid"),
+                },
             }
         }
     }
@@ -379,7 +645,23 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
+
+    struct TestLogger {
+        debug_enabled: bool,
+        debug_calls: AtomicUsize,
+    }
+
+    impl TransportDebugLogger for TestLogger {
+        fn is_debug_enabled(&self) -> bool {
+            self.debug_enabled
+        }
+
+        fn debug(&self, _message: &str) {
+            self.debug_calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 
     fn spawn_test_server(response: &'static str) -> (u16, thread::JoinHandle<()>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind listener");
@@ -416,8 +698,19 @@ mod tests {
             response_mode: mode,
             json_empty_as_null: false,
         };
+        let logger = TestLogger {
+            debug_enabled: false,
+            debug_calls: AtomicUsize::new(0),
+        };
 
-        let result = execute_request(&agent, &endpoint, &HttpRequestParams::new(), None);
+        let result = execute_request(
+            &agent,
+            &endpoint,
+            &HttpRequestParams::new(),
+            None,
+            "test",
+            &logger,
+        );
         handle.join().expect("join server thread");
         result
     }
@@ -452,8 +745,19 @@ mod tests {
             response_mode: mode,
             json_empty_as_null: false,
         };
+        let logger = TestLogger {
+            debug_enabled: false,
+            debug_calls: AtomicUsize::new(0),
+        };
 
-        let result = execute_request(&agent, &endpoint, &HttpRequestParams::new(), None);
+        let result = execute_request(
+            &agent,
+            &endpoint,
+            &HttpRequestParams::new(),
+            None,
+            "test",
+            &logger,
+        );
         handle.join().expect("join server thread");
         result
     }
@@ -567,5 +871,61 @@ mod tests {
             result,
             ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
         );
+    }
+
+    #[test]
+    fn payload_preview_is_deterministic_across_param_order() {
+        let mut params_a = HttpRequestParams::new();
+        params_a.push("z", "9".to_string());
+        params_a.push("a", "1".to_string());
+
+        let mut params_b = HttpRequestParams::new();
+        params_b.push("a", "1".to_string());
+        params_b.push("z", "9".to_string());
+
+        assert_eq!(
+            build_ordered_payload_preview(&params_a, ParamsMode::Json, false),
+            build_ordered_payload_preview(&params_b, ParamsMode::Json, false)
+        );
+        assert_eq!(
+            build_ordered_payload_preview(&params_a, ParamsMode::Form, false),
+            build_ordered_payload_preview(&params_b, ParamsMode::Form, false)
+        );
+    }
+
+    #[test]
+    fn redact_bearer_token_logs_only_prefix_and_length() {
+        let token = "abcdefghijklmnop";
+        let redacted = redact_bearer_token(token);
+
+        assert!(redacted.contains("prefix=abcdefghijkl"));
+        assert!(redacted.contains("len=16"));
+        assert!(!redacted.contains("mnop"));
+    }
+
+    #[test]
+    fn redact_bearer_token_never_logs_full_short_token() {
+        let token = "short";
+        let redacted = redact_bearer_token(token);
+
+        assert!(redacted.contains("len=5"));
+        assert!(!redacted.contains("prefix=short"));
+    }
+
+    #[test]
+    fn debug_lazy_does_not_invoke_formatter_when_disabled() {
+        let logger = TestLogger {
+            debug_enabled: false,
+            debug_calls: AtomicUsize::new(0),
+        };
+        let formatter_calls = AtomicUsize::new(0);
+
+        debug_lazy(&logger, || {
+            formatter_calls.fetch_add(1, Ordering::SeqCst);
+            "line".to_string()
+        });
+
+        assert_eq!(formatter_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(logger.debug_calls.load(Ordering::SeqCst), 0);
     }
 }

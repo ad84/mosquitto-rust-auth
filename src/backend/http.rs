@@ -7,12 +7,20 @@ use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
     build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode,
-    ResponseMode,
+    ResponseMode, TransportDebugLogger,
 };
+use std::sync::Arc;
 
 // Swappable executor hook used by unit tests to observe outbound requests.
 type RequestExecutor =
-    fn(&ureq::Agent, &HttpEndpoint, &HttpRequestParams, Option<&str>) -> ffi::rust_auth_auth_result;
+    fn(
+        &ureq::Agent,
+        &HttpEndpoint,
+        &HttpRequestParams,
+        Option<&str>,
+        &str,
+        &dyn TransportDebugLogger,
+    ) -> ffi::rust_auth_auth_result;
 
 // Implements the classic username/password remote backend. It delegates all HTTP
 // serialization details to `http_client` and focuses on option mapping.
@@ -21,12 +29,13 @@ pub struct HttpBackend {
     user_endpoint: HttpEndpoint,
     superuser_endpoint: Option<HttpEndpoint>,
     acl_endpoint: HttpEndpoint,
+    transport_logger: Arc<dyn TransportDebugLogger>,
     request_executor: RequestExecutor,
 }
 
 impl HttpBackend {
     /// Builds the HTTP backend from normalized broker options.
-    pub fn new(config: &RustAuthConfig) -> Self {
+    pub fn new(config: &RustAuthConfig, transport_logger: Arc<dyn TransportDebugLogger>) -> Self {
         // Keep compatibility with the older `http_timeout` seconds option while
         // falling back to the shared millisecond timeout from the core config.
         let verify_peer = option_true(config.option("http_verify_peer"));
@@ -106,6 +115,7 @@ impl HttpBackend {
             user_endpoint,
             superuser_endpoint,
             acl_endpoint,
+            transport_logger,
             request_executor: execute_request,
         }
     }
@@ -116,8 +126,16 @@ impl HttpBackend {
         endpoint: &HttpEndpoint,
         params: &HttpRequestParams,
         bearer_token: Option<&str>,
+        operation: &str,
     ) -> ffi::rust_auth_auth_result {
-        (self.request_executor)(&self.agent, endpoint, params, bearer_token)
+        (self.request_executor)(
+            &self.agent,
+            endpoint,
+            params,
+            bearer_token,
+            operation,
+            self.transport_logger.as_ref(),
+        )
     }
 }
 
@@ -129,7 +147,7 @@ impl super::Backend for HttpBackend {
         params.push("password", ffi::c_string_or_empty(request.password));
         params.push("clientid", ffi::c_string_or_empty(request.client_id));
 
-        self.execute(&self.user_endpoint, &params, None)
+        self.execute(&self.user_endpoint, &params, None, "auth-user")
     }
 
     fn auth_acl(&self, request: &ffi::rust_auth_auth_acl_request) -> ffi::rust_auth_auth_result {
@@ -142,7 +160,7 @@ impl super::Backend for HttpBackend {
         if let Some(superuser_endpoint) = &self.superuser_endpoint {
             let mut params = HttpRequestParams::new();
             params.push("username", ffi::c_string_or_empty(request.username));
-            let result = self.execute(superuser_endpoint, &params, None);
+            let result = self.execute(superuser_endpoint, &params, None, "superuser");
 
             if matches!(
                 result,
@@ -159,7 +177,7 @@ impl super::Backend for HttpBackend {
         params.push("topic", ffi::c_string_or_empty(request.topic));
         params.push("acc", request.access.to_string());
 
-        self.execute(&self.acl_endpoint, &params, None)
+        self.execute(&self.acl_endpoint, &params, None, "auth-acl")
     }
 }
 
@@ -243,8 +261,19 @@ mod tests {
     struct RecordedCall {
         agent_id: usize,
         uri: String,
+        operation: String,
         params: Vec<(String, String)>,
         bearer_token: Option<String>,
+    }
+
+    struct NoopLogger;
+
+    impl TransportDebugLogger for NoopLogger {
+        fn is_debug_enabled(&self) -> bool {
+            false
+        }
+
+        fn debug(&self, _message: &str) {}
     }
 
     #[derive(Default)]
@@ -279,11 +308,14 @@ mod tests {
         endpoint: &HttpEndpoint,
         params: &HttpRequestParams,
         bearer_token: Option<&str>,
+        operation: &str,
+        _logger: &dyn TransportDebugLogger,
     ) -> ffi::rust_auth_auth_result {
         let mut state = recorder().lock().unwrap_or_else(|e| e.into_inner());
         state.calls.push(RecordedCall {
             agent_id: agent as *const ureq::Agent as usize,
             uri: endpoint.uri.clone(),
+            operation: operation.to_string(),
             params: params.pairs.clone(),
             bearer_token: bearer_token.map(str::to_string),
         });
@@ -320,7 +352,7 @@ mod tests {
     }
 
     fn make_backend(options: &[(&str, &str)]) -> HttpBackend {
-        let mut backend = HttpBackend::new(&make_config(options));
+        let mut backend = HttpBackend::new(&make_config(options), Arc::new(NoopLogger));
         backend.request_executor = record_execute;
         backend
     }
@@ -353,6 +385,7 @@ mod tests {
         );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/user");
+        assert_eq!(calls[0].operation, "auth-user");
         assert_eq!(calls[0].bearer_token, None);
         assert_eq!(
             calls[0].params,
@@ -394,6 +427,7 @@ mod tests {
         );
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].uri, "/superuser");
+        assert_eq!(calls[0].operation, "superuser");
         assert_eq!(
             calls[0].params,
             vec![("username".to_string(), "alice".to_string())]
@@ -433,7 +467,9 @@ mod tests {
         );
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].uri, "/superuser");
+        assert_eq!(calls[0].operation, "superuser");
         assert_eq!(calls[1].uri, "/acl");
+        assert_eq!(calls[1].operation, "auth-acl");
         assert_eq!(
             calls[1].params,
             vec![
