@@ -3,7 +3,7 @@
 Self-contained experimental Mosquitto auth plugin path with:
 - C shim that keeps the Mosquitto v5 plugin ABI boundary.
 - Rust core and backend implementations for `files`, `http`, and forward-only remote `jwt`.
-- In-memory auth and ACL decision cache.
+- Internal cache interface with an in-memory Moka-backed auth and ACL decision cache.
 - Official Mosquitto-based broker image output in this folder.
 
 ## Build
@@ -89,10 +89,10 @@ Implemented:
 - Native `files` backend with bcrypt/argon2id password verification and ACL topic matching.
 - Native `http` backend request/response parity modes (`status`, `text`, `json`; `json`/`form`; `POST`/`PUT`/`GET`).
 - Remote `jwt` forward-only mode with bearer forwarding to remote HTTP endpoints.
-- In-memory cache with TTL, jitter, refresh-on-hit, and lazy sweep.
+- Internal synchronous cache interface with an in-memory Moka backend.
+- In-memory cache with TTL, jitter, refresh-on-hit, and backend-managed expiry.
 
 Pending for full parity:
-- Cache sweeper thread parity with the legacy C++ lifecycle path.
 - Backend TLS and backend mTLS compose scenarios for the HTTP and JWT paths.
 - Arm64 scenario wrappers that mirror the expanded local docker test matrix.
 
@@ -128,13 +128,13 @@ Boolean options treat `true`, `1`, and `yes` as enabled. Any other value is trea
 | `acl_jitter_seconds` | no | Optional ACL TTL jitter in seconds. Default `0`. Must be non-negative and is clamped so it never exceeds `acl_cache_seconds`. |
 | `cache_refresh` | no | Refreshes cache expiry on hit. Default `false`. |
 | `cache_reset` | no | Parsed for cache parity. The runtime already starts with an empty in-memory cache when the handle is created, so enabling this does not currently change persisted state across process start. Default `false`. |
-| `cache_sweep_minutes` | no | Lazy expiration sweep interval in minutes. Default `5`. Valid range `1` through `10`; invalid values fail plugin init. |
+| `cache_sweep_minutes` | no | Accepted for compatibility. The current Moka-backed in-memory cache does not use this value for expiration behavior. |
 
 Cache semantics:
 
 - Granted and rejected auth decisions are cached. Internal error results are not cached.
 - Auth-user and ACL entries have separate TTL and jitter settings.
-- Expired entries are removed lazily on lookup and store; this crate does not start a background sweeper thread.
+- Expiration and maintenance are owned by the in-memory Moka backend.
 - `cache_refresh` extends expiry when a cached hit is used.
 
 ### Files Backend

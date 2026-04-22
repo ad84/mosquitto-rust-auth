@@ -6,6 +6,7 @@
 //! exported symbols intentionally thin so the unsafe surface stays small.
 
 mod backend;
+mod cache;
 mod config;
 mod core;
 mod ffi;
