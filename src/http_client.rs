@@ -4,6 +4,8 @@
 //! HTTP parameters. This module centralizes request construction, encoding, and
 //! response parsing so both backends follow the same transport contract.
 
+use std::io::{self, Read};
+use std::sync::Arc;
 use std::time::Duration;
 
 use form_urlencoded::Serializer;
@@ -12,6 +14,11 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::ffi;
+
+const MAX_SUCCESS_RESPONSE_BODY_BYTES: usize = 64 * 1024;
+const MAX_ERROR_RESPONSE_DRAIN_BYTES: u64 = 4 * 1024;
+const HTTP_MAX_IDLE_CONNECTIONS: usize = 128;
+const HTTP_MAX_IDLE_CONNECTIONS_PER_HOST: usize = 32;
 
 // Mirrors the response-shape variants exposed by the legacy C plugin options.
 // Keeping the enum small lets the backends normalize transport handling here and
@@ -85,12 +92,22 @@ impl HttpClientConfig {
 }
 
 /// Builds the shared `ureq` agent used by the remote backends.
-pub fn build_agent(_config: &HttpClientConfig) -> ureq::Agent {
-    // ureq handles timeout enforcement for the full request lifecycle. TLS peer
-    // verification is carried in config for API parity with the C implementation,
-    // even though the current agent builder uses the library defaults.
-    let _verify_peer = _config.verify_peer;
-    ureq::AgentBuilder::new().timeout(_config.timeout).build()
+pub fn build_agent(config: &HttpClientConfig) -> ureq::Agent {
+    // Keep timeout behavior centralized here so both HTTP and JWT backends share
+    // identical transport limits.
+    let builder = ureq::AgentBuilder::new()
+        .timeout(config.timeout)
+        .max_idle_connections(HTTP_MAX_IDLE_CONNECTIONS)
+        .max_idle_connections_per_host(HTTP_MAX_IDLE_CONNECTIONS_PER_HOST);
+
+    if config.verify_peer {
+        return builder.build();
+    }
+
+    // `verify_peer = false` is intentionally dangerous and should only be used
+    // for local test setups with self-signed certificates.
+    let tls_config = build_insecure_tls_config();
+    builder.tls_config(Arc::new(tls_config)).build()
 }
 
 /// Executes one backend request and maps transport outcomes into auth results.
@@ -100,6 +117,12 @@ pub fn execute_request(
     params: &HttpRequestParams,
     bearer_token: Option<&str>,
 ) -> ffi::rust_auth_auth_result {
+    if let Some(token) = bearer_token {
+        if !is_safe_header_value(token) {
+            return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
+        }
+    }
+
     // The backends intentionally reject form-encoded GET-style requests because
     // the original plugin only ever wrote form data in request bodies.
     let body = match endpoint.params_mode {
@@ -139,7 +162,7 @@ pub fn execute_request(
     match response {
         Ok(resp) => parse_success_response(resp, endpoint.response_mode),
         Err(ureq::Error::Status(status, resp)) => {
-            let _ = resp.into_string();
+            drain_error_body(resp);
             if status >= 500 {
                 ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
             } else {
@@ -225,6 +248,82 @@ fn percent_encode_form(params: &HttpRequestParams) -> String {
     serializer.finish()
 }
 
+fn is_safe_header_value(value: &str) -> bool {
+    !value.chars().any(|ch| ch.is_ascii_control())
+}
+
+fn drain_error_body(response: ureq::Response) {
+    let mut reader = response.into_reader().take(MAX_ERROR_RESPONSE_DRAIN_BYTES);
+    let _ = io::copy(&mut reader, &mut io::sink());
+}
+
+fn read_limited_text_body(response: ureq::Response) -> Option<String> {
+    let mut reader = response
+        .into_reader()
+        .take((MAX_SUCCESS_RESPONSE_BODY_BYTES as u64) + 1);
+    let mut bytes = Vec::new();
+
+    if reader.read_to_end(&mut bytes).is_err() {
+        return None;
+    }
+
+    if bytes.len() > MAX_SUCCESS_RESPONSE_BODY_BYTES {
+        return None;
+    }
+
+    String::from_utf8(bytes).ok()
+}
+
+#[derive(Debug)]
+struct InsecureNoVerifier;
+
+impl ureq::rustls::client::danger::ServerCertVerifier for InsecureNoVerifier {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &ureq::rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[ureq::rustls::pki_types::CertificateDer<'_>],
+        _server_name: &ureq::rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: ureq::rustls::pki_types::UnixTime,
+    ) -> Result<ureq::rustls::client::danger::ServerCertVerified, ureq::rustls::Error> {
+        Ok(ureq::rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _message: &[u8],
+        _cert: &ureq::rustls::pki_types::CertificateDer<'_>,
+        _dss: &ureq::rustls::DigitallySignedStruct,
+    ) -> Result<ureq::rustls::client::danger::HandshakeSignatureValid, ureq::rustls::Error> {
+        Ok(ureq::rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        _message: &[u8],
+        _cert: &ureq::rustls::pki_types::CertificateDer<'_>,
+        _dss: &ureq::rustls::DigitallySignedStruct,
+    ) -> Result<ureq::rustls::client::danger::HandshakeSignatureValid, ureq::rustls::Error> {
+        Ok(ureq::rustls::client::danger::HandshakeSignatureValid::assertion())
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<ureq::rustls::SignatureScheme> {
+        ureq::rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+fn build_insecure_tls_config() -> ureq::rustls::ClientConfig {
+    let provider = ureq::rustls::crypto::ring::default_provider();
+    ureq::rustls::ClientConfig::builder_with_provider(provider.into())
+        .with_protocol_versions(&[&ureq::rustls::version::TLS12, &ureq::rustls::version::TLS13])
+        .expect("provider supports TLS 1.2 and TLS 1.3")
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(InsecureNoVerifier))
+        .with_no_client_auth()
+}
+
 #[cfg(test)]
 fn percent_encode(value: &str) -> String {
     let mut serializer = Serializer::new(String::new());
@@ -240,9 +339,9 @@ fn parse_success_response(
         // Status mode treats any 2xx response as authorization success.
         ResponseMode::Status => ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
         ResponseMode::Text => {
-            let body = match response.into_string() {
-                Ok(body) => body,
-                Err(_) => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+            let body = match read_limited_text_body(response) {
+                Some(body) => body,
+                None => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
             };
 
             // The historical plugin contract is intentionally strict here: only
@@ -254,9 +353,9 @@ fn parse_success_response(
             }
         }
         ResponseMode::Json => {
-            let body = match response.into_string() {
-                Ok(body) => body,
-                Err(_) => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
+            let body = match read_limited_text_body(response) {
+                Some(body) => body,
+                None => return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR,
             };
 
             let parsed = match serde_json::from_str::<Value>(&body) {
@@ -305,6 +404,42 @@ mod tests {
         mode: ResponseMode,
     ) -> ffi::rust_auth_auth_result {
         let (port, handle) = spawn_test_server(response);
+        let agent = build_agent(&HttpClientConfig::from_timeout_ms(1_000, true));
+        let endpoint = HttpEndpoint {
+            host: "127.0.0.1".to_string(),
+            port: port.to_string(),
+            uri: "/check".to_string(),
+            method: "POST".to_string(),
+            with_tls: false,
+            user_agent: None,
+            params_mode: ParamsMode::Json,
+            response_mode: mode,
+            json_empty_as_null: false,
+        };
+
+        let result = execute_request(&agent, &endpoint, &HttpRequestParams::new(), None);
+        handle.join().expect("join server thread");
+        result
+    }
+
+    fn execute_with_response_owned(
+        response: String,
+        mode: ResponseMode,
+    ) -> ffi::rust_auth_auth_result {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind listener");
+        let port = listener.local_addr().expect("listener addr").port();
+
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept connection");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            let mut buffer = [0_u8; 1024];
+            let _ = stream.read(&mut buffer);
+            stream
+                .write_all(response.as_bytes())
+                .expect("write response");
+            stream.flush().expect("flush response");
+        });
+
         let agent = build_agent(&HttpClientConfig::from_timeout_ms(1_000, true));
         let endpoint = HttpEndpoint {
             host: "127.0.0.1".to_string(),
@@ -383,6 +518,29 @@ mod tests {
         };
 
         assert_eq!(build_url(&endpoint), "https://127.0.0.1:5081/user");
+    }
+
+    #[test]
+    fn header_value_rejects_control_bytes() {
+        assert!(is_safe_header_value("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!is_safe_header_value("token\r\nX-Injected: y"));
+        assert!(!is_safe_header_value("abc\0def"));
+    }
+
+    #[test]
+    fn execute_request_rejects_oversized_text_body() {
+        let body = "a".repeat(MAX_SUCCESS_RESPONSE_BODY_BYTES + 1);
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+
+        let result = execute_with_response_owned(response, ResponseMode::Text);
+        assert_eq!(
+            result,
+            ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+        );
     }
 
     #[test]

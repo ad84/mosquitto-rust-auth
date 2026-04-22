@@ -111,17 +111,27 @@ impl FilesBackend {
         let file = File::open(password_path).map_err(|_| ffi::MOSQ_ERR_INVAL)?;
         let reader = BufReader::new(file);
 
-        for line in reader.lines() {
+        for (line_number, line) in reader.lines().enumerate() {
             let line = line.map_err(|_| ffi::MOSQ_ERR_INVAL)?;
             if is_comment_or_empty(&line) {
                 continue;
             }
 
             let Some((username, password_hash)) = line.split_once(':') else {
+                eprintln!(
+                    "[files] {}:{}: skipping malformed password line (missing separator)",
+                    password_path,
+                    line_number + 1
+                );
                 continue;
             };
 
             if password_hash.contains(':') {
+                eprintln!(
+                    "[files] {}:{}: skipping malformed password line (unexpected extra separator)",
+                    password_path,
+                    line_number + 1
+                );
                 continue;
             }
 
@@ -145,7 +155,7 @@ impl FilesBackend {
         let mut current_user_exists = false;
         let mut user_seen = false;
 
-        for line in reader.lines() {
+        for (line_number, line) in reader.lines().enumerate() {
             let line = line.map_err(|_| ffi::MOSQ_ERR_INVAL)?;
             if is_comment_or_empty(&line) {
                 continue;
@@ -169,6 +179,11 @@ impl FilesBackend {
                     .map(str::trim)
                     .unwrap_or_default();
                 if username.is_empty() {
+                    eprintln!(
+                        "[files] {}:{}: invalid acl line (empty user)",
+                        acl_path,
+                        line_number + 1
+                    );
                     return Err(ffi::MOSQ_ERR_INVAL);
                 }
 
@@ -188,10 +203,25 @@ impl FilesBackend {
             }
 
             if prefix != "topic" && prefix != "pattern" {
+                eprintln!(
+                    "[files] {}:{}: invalid acl line (unknown directive)",
+                    acl_path,
+                    line_number + 1
+                );
                 return Err(ffi::MOSQ_ERR_INVAL);
             }
 
-            let record = parse_acl_record(trimmed, &fields)?;
+            let record = match parse_acl_record(trimmed, &fields) {
+                Ok(record) => record,
+                Err(_) => {
+                    eprintln!(
+                        "[files] {}:{}: invalid acl line (malformed topic/pattern entry)",
+                        acl_path,
+                        line_number + 1
+                    );
+                    return Err(ffi::MOSQ_ERR_INVAL);
+                }
+            };
 
             if prefix == "topic" {
                 if !current_user.is_empty() {

@@ -533,6 +533,11 @@ static int rust_auth_basic_auth_callback(int event, void *event_data, void *user
     return MOSQ_ERR_INVAL;
   }
 
+  if (ed->client == NULL) {
+    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_WARNING, "plugin", "basic auth callback missing client");
+    return MOSQ_ERR_INVAL;
+  }
+
   /* Rejecting here is cheaper than entering the backend and discovering that
    * shutdown has already started while Mosquitto is still dispatching work.
    */
@@ -543,7 +548,7 @@ static int rust_auth_basic_auth_callback(int event, void *event_data, void *user
 
   request.username = rust_auth_nullable_string(ed->username);
   request.password = rust_auth_nullable_string(ed->password);
-  request.client_id = ed->client != NULL ? rust_auth_nullable_string(mosquitto_client_id(ed->client)) : "";
+  request.client_id = rust_auth_nullable_string(mosquitto_client_id(ed->client));
 
   rc = rust_auth_core_auth_user(state->core, &request, &result);
   rust_auth_core_leave_callback(state->core);
@@ -567,6 +572,11 @@ static int rust_auth_acl_callback(int event, void *event_data, void *user_data)
     return MOSQ_ERR_INVAL;
   }
 
+  if (ed->client == NULL) {
+    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_WARNING, "plugin", "acl callback missing client");
+    return MOSQ_ERR_INVAL;
+  }
+
   if (!rust_auth_core_enter_callback(state->core)) {
     rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_WARNING, "plugin", "acl callback rejected during shutdown");
     return MOSQ_ERR_ACL_DENIED;
@@ -578,8 +588,8 @@ static int rust_auth_acl_callback(int event, void *event_data, void *user_data)
     return MOSQ_ERR_ACL_DENIED;
   }
 
-  request.username = ed->client != NULL ? rust_auth_nullable_string(mosquitto_client_username(ed->client)) : "";
-  request.client_id = ed->client != NULL ? rust_auth_nullable_string(mosquitto_client_id(ed->client)) : "";
+  request.username = rust_auth_nullable_string(mosquitto_client_username(ed->client));
+  request.client_id = rust_auth_nullable_string(mosquitto_client_id(ed->client));
   request.topic = ed->topic;
   request.access = ed->access;
 
@@ -674,6 +684,7 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
     rc = mosquitto_callback_register(identifier, MOSQ_EVT_ACL_CHECK, rust_auth_acl_callback, NULL, state);
     if (rc != MOSQ_ERR_SUCCESS) {
       rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_ERROR, "plugin", "failed to register acl callback");
+      rust_auth_core_begin_shutdown(state->core);
       if (state->basic_auth_registered) {
         mosquitto_callback_unregister(identifier, MOSQ_EVT_BASIC_AUTH, rust_auth_basic_auth_callback, NULL);
         state->basic_auth_registered = false;
