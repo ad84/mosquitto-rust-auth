@@ -103,6 +103,7 @@ void rust_auth_core_log(
   rust_auth_log_level level,
   const char *component,
   const char *message);
+const char *rust_auth_core_version(void);
 int rust_auth_core_create(const rust_auth_core_config *config, rust_auth_core_handle **handle_out);
 int rust_auth_core_auth_user(
     rust_auth_core_handle *handle,

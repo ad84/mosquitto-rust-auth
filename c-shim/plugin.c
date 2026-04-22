@@ -45,6 +45,104 @@
 
 static const char *rust_auth_find_opt(const struct mosquitto_opt *options, int option_count, const char *key);
 
+static const char *rust_auth_log_level_name(rust_auth_log_level level)
+{
+  switch (level) {
+  case RUST_AUTH_LOG_LEVEL_ERROR:
+    return "error";
+  case RUST_AUTH_LOG_LEVEL_WARNING:
+    return "warning";
+  case RUST_AUTH_LOG_LEVEL_INFO:
+    return "info";
+  case RUST_AUTH_LOG_LEVEL_DEBUG:
+    return "debug";
+  default:
+    return "info";
+  }
+}
+
+static const char *rust_auth_log_dest_name(bool to_broker, bool to_stderr)
+{
+  if (to_broker && to_stderr) {
+    return "both";
+  }
+
+  if (to_stderr) {
+    return "stderr";
+  }
+
+  return "broker";
+}
+
+static const char *rust_auth_callback_mode_name(bool register_basic_auth, bool register_acl)
+{
+  if (register_basic_auth && register_acl) {
+    return "basic-auth,acl-check";
+  }
+
+  if (register_basic_auth) {
+    return "basic-auth";
+  }
+
+  if (register_acl) {
+    return "acl-check";
+  }
+
+  return "none";
+}
+
+static void rust_auth_backend_name_for_log(
+    const struct mosquitto_opt *options,
+    int option_count,
+    char *backend_name_out,
+    size_t backend_name_out_len)
+{
+  const char *backends_opt;
+  const char *start;
+  const char *end;
+  size_t name_len;
+
+  if (backend_name_out == NULL || backend_name_out_len == 0) {
+    return;
+  }
+
+  backends_opt = rust_auth_find_opt(options, option_count, "backends");
+  if (backends_opt == NULL || backends_opt[0] == '\0') {
+    snprintf(backend_name_out, backend_name_out_len, "unknown");
+    return;
+  }
+
+  start = backends_opt;
+  while (*start == ' ' || *start == '\t') {
+    start++;
+  }
+
+  end = start;
+  while (*end != '\0' && *end != ',') {
+    end++;
+  }
+  while (end > start && (end[-1] == ' ' || end[-1] == '\t')) {
+    end--;
+  }
+
+  if (end <= start) {
+    snprintf(backend_name_out, backend_name_out_len, "unknown");
+    return;
+  }
+
+  name_len = (size_t)(end - start);
+  if (name_len >= backend_name_out_len) {
+    name_len = backend_name_out_len - 1;
+  }
+
+  memcpy(backend_name_out, start, name_len);
+  backend_name_out[name_len] = '\0';
+
+  if (strcasecmp(backend_name_out, "jwt_remote") == 0) {
+    snprintf(backend_name_out, backend_name_out_len, "jwt");
+  }
+}
+
 static char *rust_auth_trim_in_place(char *value)
 {
   char *end;
@@ -287,29 +385,34 @@ static rust_auth_log_level rust_auth_parse_log_level(const char *value)
   return RUST_AUTH_LOG_LEVEL_INFO;
 }
 
-static void rust_auth_parse_log_dest(const char *value, bool *to_broker_out, bool *to_stderr_out)
+static bool rust_auth_parse_log_dest(const char *value, bool *to_broker_out, bool *to_stderr_out)
 {
   if (to_broker_out == NULL || to_stderr_out == NULL) {
-    return;
+    return false;
   }
 
   *to_broker_out = true;
   *to_stderr_out = false;
 
   if (value == NULL || value[0] == '\0') {
-    return;
+    return true;
   }
 
   if (strcasecmp(value, "stderr") == 0) {
     *to_broker_out = false;
     *to_stderr_out = true;
+    return true;
   } else if (strcasecmp(value, "both") == 0) {
     *to_broker_out = true;
     *to_stderr_out = true;
+    return true;
   } else if (strcasecmp(value, "broker") == 0) {
     *to_broker_out = true;
     *to_stderr_out = false;
+    return true;
   }
+
+  return false;
 }
 
 static void rust_auth_broker_log_callback(int level, const char *message, void *userdata)
@@ -384,6 +487,8 @@ static int rust_auth_parse_core_config(
   const char *cache_sweep_minutes_opt;
   const char *shutdown_timeout_opt;
   const char *http_timeout_opt;
+  const char *log_dest_opt;
+  bool log_dest_valid;
   int rc;
 
   if (config == NULL || option_count < 0) {
@@ -404,10 +509,14 @@ static int rust_auth_parse_core_config(
   config->acl_jitter_seconds = 0;
   config->cache_sweep_minutes = 30;
   config->log_level = rust_auth_parse_log_level(rust_auth_find_opt_with_alias(options, option_count, "log_level", "rust_auth_log_level"));
-  rust_auth_parse_log_dest(
-      rust_auth_find_opt_with_alias(options, option_count, "log_dest", "rust_auth_log_dest"),
-      &config->log_to_broker,
-      &config->log_to_stderr);
+  log_dest_opt = rust_auth_find_opt_with_alias(options, option_count, "log_dest", "rust_auth_log_dest");
+  log_dest_valid = rust_auth_parse_log_dest(log_dest_opt, &config->log_to_broker, &config->log_to_stderr);
+  if (!log_dest_valid && log_dest_opt != NULL && log_dest_opt[0] != '\0') {
+    mosquitto_log_printf(
+        MOSQ_LOG_WARNING,
+        "[plugin] invalid log_dest value '%s'; using 'broker' (expected: broker|stderr|both)",
+        log_dest_opt);
+  }
   config->log_callback = NULL;
   config->log_callback_userdata = NULL;
   config->cache_refresh = rust_auth_opt_true(
@@ -613,8 +722,13 @@ MOSQUITTO_PLUGIN_DECLARE_VERSION(5);
 
 int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, struct mosquitto_opt *options, int option_count)
 {
+  char backend_name[32];
   char broker_version[32];
   int broker_version_len;
+  int startup_log_len;
+  char startup_log_line[256];
+  const char *callback_mode;
+  const char *plugin_version;
   bool register_acl;
   bool register_basic_auth;
   rust_auth_core_config config;
@@ -662,7 +776,50 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
     return rc;
   }
 
-  rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", "plugin init successful, registering callbacks");
+  plugin_version = rust_auth_core_version();
+  if (plugin_version == NULL || plugin_version[0] == '\0') {
+    plugin_version = "unknown";
+  }
+  rust_auth_backend_name_for_log(options, option_count, backend_name, sizeof(backend_name));
+  callback_mode = rust_auth_callback_mode_name(register_basic_auth, register_acl);
+
+  startup_log_len = snprintf(
+      startup_log_line,
+      sizeof(startup_log_line),
+      "startup plugin_version=%s mosquitto_api=%u broker_lib=%s",
+      plugin_version,
+      (unsigned int)MOSQ_PLUGIN_VERSION,
+      broker_version);
+  if (startup_log_len > 0 && (size_t)startup_log_len < sizeof(startup_log_line)) {
+    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", startup_log_line);
+  }
+
+  startup_log_len = snprintf(
+      startup_log_line,
+      sizeof(startup_log_line),
+      "startup backend=%s callbacks=%s log_level=%s log_dest=%s",
+      backend_name,
+      callback_mode,
+      rust_auth_log_level_name(config.log_level),
+      rust_auth_log_dest_name(config.log_to_broker, config.log_to_stderr));
+  if (startup_log_len > 0 && (size_t)startup_log_len < sizeof(startup_log_line)) {
+    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", startup_log_line);
+  }
+
+  startup_log_len = snprintf(
+      startup_log_line,
+      sizeof(startup_log_line),
+      "startup cache=%s auth_ttl=%d acl_ttl=%d auth_jitter=%d acl_jitter=%d refresh=%s shutdown_timeout_ms=%d",
+      config.cache_enabled ? "enabled" : "disabled",
+      config.auth_cache_seconds,
+      config.acl_cache_seconds,
+      config.auth_jitter_seconds,
+      config.acl_jitter_seconds,
+      config.cache_refresh ? "true" : "false",
+      config.shutdown_timeout_ms);
+  if (startup_log_len > 0 && (size_t)startup_log_len < sizeof(startup_log_line)) {
+    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", startup_log_line);
+  }
 
   /* Registration is ordered so cleanup can unwind in reverse order if the
    * second callback fails after the first one succeeded.

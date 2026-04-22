@@ -13,7 +13,7 @@ mod http_client;
 
 use core::RustAuthCoreHandle;
 
-use libc::c_void;
+use libc::{c_char, c_void};
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::ffi::{
@@ -21,6 +21,8 @@ use crate::ffi::{
     rust_auth_core_config, rust_auth_core_handle, rust_auth_log_callback_fn, rust_auth_log_level,
     MOSQ_ERR_INVAL, MOSQ_ERR_SUCCESS,
 };
+
+const RUST_AUTH_PLUGIN_VERSION_CSTR: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 
 // The Rust crate exports the exact C ABI surface the shim expects. Each entry
 // point is intentionally thin: validate raw pointers, translate the opaque
@@ -115,6 +117,12 @@ pub extern "C" fn rust_auth_core_log(
 
         handle.log_message(level, component, message);
     });
+}
+
+#[no_mangle]
+/// Returns the plugin version compiled from Cargo metadata.
+pub extern "C" fn rust_auth_core_version() -> *const c_char {
+    RUST_AUTH_PLUGIN_VERSION_CSTR.as_ptr() as *const c_char
 }
 
 #[no_mangle]

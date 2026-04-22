@@ -113,7 +113,7 @@ Boolean options treat `true`, `1`, and `yes` as enabled. Any other value is trea
 | `rust_auth_http_timeout_ms` | no | Global HTTP timeout fallback in milliseconds. Default `5000`. Valid range `1` through `60000`; invalid values fail plugin init. Used as the fallback for the native HTTP backend and the remote JWT backend when their per-backend timeout option is unset. |
 | `rust_auth_shutdown_timeout_ms` | no | Cleanup timeout in milliseconds before shutdown stops waiting for in-flight callbacks. Default `1000`. Valid range `1` through `60000`; invalid values fail plugin init. |
 | `log_level` | no | Default `info`. Accepted values: `debug`, `info`, `notice`, `warn`, `warning`, `error`, `err`. Unknown values fall back to `info`. |
-| `log_dest` | no | Default `broker`. Accepted values: `broker`, `stderr`, `both`. Unknown values fall back to broker logging only. |
+| `log_dest` | no | Default `broker`. Accepted values: `broker`, `stderr`, `both`. Unknown values fall back to broker logging only and emit a startup warning. |
 | `<backend>_register` | no | Optional per-backend registration mode, for example `auth_opt_files_register acl`. Accepted values: `user`, `acl`, `superuser`, or comma-separated combinations. `superuser` maps to ACL callback registration. |
 
 ### Cache Options
