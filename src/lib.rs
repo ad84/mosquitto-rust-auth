@@ -33,7 +33,9 @@ fn as_handle<'a>(handle: *mut rust_auth_core_handle) -> Option<&'a RustAuthCoreH
         return None;
     }
 
-    // SAFETY: rust_auth_core_handle is an opaque C view over RustAuthCoreHandle.
+    // SAFETY: `handle` was checked for null above, the pointer value comes from
+    // `rust_auth_core_create`, and the returned shared borrow is used only for
+    // the duration of the current exported ABI call without taking ownership.
     Some(unsafe { &*(handle as *mut RustAuthCoreHandle) })
 }
 
@@ -139,14 +141,19 @@ pub extern "C" fn rust_auth_core_create(
 
         // Construction parses and validates all plugin options up front so later
         // callbacks can stay on the fast path.
-        // SAFETY: pointers validated above and owned by C shim for the duration of this call.
+        // SAFETY: `config` was validated as non-null above and points to a
+        // `rust_auth_core_config` owned by the C shim for the duration of this
+        // startup call. `RustAuthCoreHandle::new` only borrows it while copying
+        // or validating its contents.
         let core = match unsafe { RustAuthCoreHandle::new(&*config) } {
             Ok(core) => core,
             Err(rc) => return rc,
         };
         let raw = Box::into_raw(Box::new(core)) as *mut rust_auth_core_handle;
 
-        // SAFETY: handle_out validated above.
+        // SAFETY: `handle_out` was validated as non-null above and points to
+        // writable storage owned by the caller for this call. Writing `raw`
+        // transfers ownership of the boxed core to the C side until destroy.
         unsafe {
             *handle_out = raw;
         }
@@ -173,7 +180,9 @@ pub extern "C" fn rust_auth_core_auth_user(
             return MOSQ_ERR_INVAL;
         };
 
-        // SAFETY: request/result pointers validated above.
+        // SAFETY: `request` and `result_out` were validated as non-null above.
+        // Both are borrowed only for this call, and the auth result is written
+        // exactly once into caller-owned out-pointer storage.
         unsafe {
             *result_out = handle.auth_user(&*request);
         }
@@ -198,7 +207,9 @@ pub extern "C" fn rust_auth_core_auth_acl(
             return MOSQ_ERR_INVAL;
         };
 
-        // SAFETY: request/result pointers validated above.
+        // SAFETY: `request` and `result_out` were validated as non-null above.
+        // Both are borrowed only for this call, and the auth result is written
+        // exactly once into caller-owned out-pointer storage.
         unsafe {
             *result_out = handle.auth_acl(&*request);
         }
@@ -217,7 +228,9 @@ pub extern "C" fn rust_auth_core_destroy(handle: *mut rust_auth_core_handle) {
 
         // Destruction consumes the Box so the core can wait for in-flight callbacks
         // before backend cleanup runs.
-        // SAFETY: handle was allocated by rust_auth_core_create and has unique ownership here.
+        // SAFETY: `handle` is the exact pointer returned by
+        // `rust_auth_core_create`. Destroy is the one place that reclaims that
+        // allocation, so ownership returns to Rust exactly once here.
         let core = unsafe { Box::from_raw(handle as *mut RustAuthCoreHandle) };
         core.destroy_wait();
     });

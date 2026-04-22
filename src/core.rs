@@ -5,6 +5,7 @@
 //! opaque handle passed over the C ABI.
 
 use std::ffi::CString;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,14 +42,26 @@ struct RuntimeState {
 // callback pointer and userdata live behind a mutex.
 struct LogSink {
     callback: ffi::rust_auth_log_callback_fn,
-    userdata: *mut c_void,
+    userdata: AtomicPtr<c_void>,
 }
 
-// SAFETY: `userdata` is an opaque pointer owned by the C shim, and this struct
-// only moves/copies the pointer value while callback invocation remains
-// synchronized through `log_sink: Mutex<LogSink>`.
-unsafe impl Send for LogSink {}
-unsafe impl Sync for LogSink {}
+impl LogSink {
+    fn new(callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) -> Self {
+        Self {
+            callback,
+            userdata: AtomicPtr::new(userdata),
+        }
+    }
+
+    fn set(&mut self, callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) {
+        self.callback = callback;
+        self.userdata.store(userdata, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> (ffi::rust_auth_log_callback_fn, *mut c_void) {
+        (self.callback, self.userdata.load(Ordering::Relaxed))
+    }
+}
 
 struct CoreLogger {
     level: ffi::rust_auth_log_level,
@@ -69,14 +82,13 @@ impl CoreLogger {
             level,
             log_to_broker,
             log_to_stderr,
-            log_sink: Mutex::new(LogSink { callback, userdata }),
+            log_sink: Mutex::new(LogSink::new(callback, userdata)),
         }
     }
 
     fn set_log_callback(&self, callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) {
         let mut sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
-        sink.callback = callback;
-        sink.userdata = userdata;
+        sink.set(callback, userdata);
     }
 
     fn level_enabled(&self, level: ffi::rust_auth_log_level) -> bool {
@@ -110,17 +122,13 @@ impl CoreLogger {
 
         let (callback, userdata) = {
             let sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
-            (sink.callback, sink.userdata)
+            sink.snapshot()
         };
 
         if self.log_to_broker {
             if let Some(cb) = callback {
                 if let Ok(c_line) = CString::new(line.clone()) {
-                    // SAFETY: Callback pointer is supplied by the C shim, and message pointer
-                    // remains valid for the duration of this call.
-                    unsafe {
-                        cb(Self::map_broker_log_level(level), c_line.as_ptr(), userdata);
-                    }
+                    cb(Self::map_broker_log_level(level), c_line.as_ptr(), userdata);
                 }
             }
         }
@@ -442,13 +450,7 @@ fn make_auth_user_cache_key(request: &ffi::rust_auth_auth_user_request) -> Strin
 fn make_auth_user_cache_map_key(request: &ffi::rust_auth_auth_user_request) -> String {
     let username = ffi::c_string_lossy_or_empty(request.username);
     let client_id = ffi::c_string_lossy_or_empty(request.client_id);
-    let password = if request.password.is_null() {
-        &[][..]
-    } else {
-        // SAFETY: The request pointers come from the C ABI and are expected to
-        // remain valid for this callback invocation.
-        unsafe { std::ffi::CStr::from_ptr(request.password) }.to_bytes()
-    };
+    let password = ffi::c_bytes_or_empty(request.password);
     // Hash the password before final key derivation so the preimage never enters
     // the in-memory cache map.
     let password_hash = sha256_hex_bytes(password);
@@ -509,7 +511,6 @@ fn sha256_hex_bytes(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::CStr;
     use std::ffi::CString;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -625,15 +626,46 @@ mod tests {
         (username, client_id, topic, request)
     }
 
-    unsafe extern "C" fn record_log_callback(
+    extern "C" fn record_log_callback(
         level: c_int,
         message: *const c_char,
         userdata: *mut c_void,
     ) {
-        let sink = &*(userdata as *const Mutex<Vec<(c_int, String)>>);
-        let text = unsafe { CStr::from_ptr(message) }
-            .to_string_lossy()
-            .into_owned();
+        // SAFETY: Tests pass a valid pointer to a live `Mutex<Vec<...>>` for the
+        // duration of the callback.
+        let sink = unsafe { &*(userdata as *const Mutex<Vec<(c_int, String)>>) };
+        let text = ffi::c_string_or_empty(message);
+        sink.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((level, text));
+    }
+
+    extern "C" fn record_prefixed_log_callback_a(
+        level: c_int,
+        message: *const c_char,
+        userdata: *mut c_void,
+    ) {
+        record_prefixed_log_callback("a", level, message, userdata);
+    }
+
+    extern "C" fn record_prefixed_log_callback_b(
+        level: c_int,
+        message: *const c_char,
+        userdata: *mut c_void,
+    ) {
+        record_prefixed_log_callback("b", level, message, userdata);
+    }
+
+    fn record_prefixed_log_callback(
+        prefix: &str,
+        level: c_int,
+        message: *const c_char,
+        userdata: *mut c_void,
+    ) {
+        // SAFETY: Tests pass a valid pointer to a live `Mutex<Vec<...>>` for the
+        // duration of the callback.
+        let sink = unsafe { &*(userdata as *const Mutex<Vec<(c_int, String)>>) };
+        let text = format!("{prefix}:{}", ffi::c_string_or_empty(message));
         sink.lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((level, text));
@@ -932,6 +964,49 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, ffi::MOSQ_LOG_INFO);
         assert_eq!(entries[0].1, "[a] hi");
+    }
+
+    #[test]
+    fn set_log_callback_keeps_callback_and_userdata_paired() {
+        let backend = Box::new(MockBackend {
+            counts: Arc::new(MockCounts::default()),
+            auth_user_result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+            auth_acl_result: ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED,
+        });
+        let core = RustAuthCoreHandle::from_backend_for_tests(
+            backend,
+            false,
+            false,
+            30,
+            30,
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_DEBUG,
+            true,
+        );
+        let sink_a = Mutex::new(Vec::<(c_int, String)>::new());
+        let sink_b = Mutex::new(Vec::<(c_int, String)>::new());
+        let component = CString::new("core").expect("cstring");
+        let message = CString::new("paired").expect("cstring");
+
+        core.set_log_callback(
+            Some(record_prefixed_log_callback_a),
+            &sink_a as *const _ as *mut c_void,
+        );
+        core.set_log_callback(
+            Some(record_prefixed_log_callback_b),
+            &sink_b as *const _ as *mut c_void,
+        );
+        core.log_message(
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
+            component.as_ptr(),
+            message.as_ptr(),
+        );
+
+        let entries_a = sink_a.lock().unwrap_or_else(|e| e.into_inner());
+        let entries_b = sink_b.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(entries_a.is_empty());
+        assert_eq!(entries_b.len(), 1);
+        assert_eq!(entries_b[0].0, ffi::MOSQ_LOG_INFO);
+        assert_eq!(entries_b[0].1, "b:[core] paired");
     }
 
     #[test]

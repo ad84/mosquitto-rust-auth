@@ -22,7 +22,7 @@ Inspect the resolved local build target without compiling:
 make build-config
 ```
 
-`bash scripts/audit-rust-auth.sh` runs the repeatable Rust-focused static audit from this folder. It inventories `unsafe` usage and fails if it detects command execution, shell invocation, eval-like runtimes, or dynamic loading patterns in this crate.
+`bash scripts/audit-rust-auth.sh` runs the repeatable Rust-focused static audit from this folder. It treats a small `unsafe` surface as intentional at the C ABI boundary and separates that expected inventory from test-only `unsafe` and unexpected production `unsafe`. The steady-state expectation is that production `unsafe` appears only in `src/lib.rs`, `src/config.rs`, and `src/ffi.rs`. The script still fails if it detects unexpected production `unsafe`, command execution, shell invocation, eval-like runtimes, or dynamic loading patterns in this crate.
 
 If you are splitting this folder into its own repository, start with `docs/extraction-move-plan.md`. The future gRPC contract snapshot already lives under `proto/mosquitto/auth/v1/auth_plugin.proto`, with carry-forward notes in `docs/grpc-backend-carry-forward.md`.
 

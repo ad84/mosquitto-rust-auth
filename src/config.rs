@@ -5,9 +5,8 @@
 //! rejects backend-specific misconfiguration before the core is constructed.
 
 use std::collections::HashMap;
-use std::ffi::CStr;
 
-use libc::{c_char, c_int};
+use libc::c_int;
 
 use crate::ffi;
 
@@ -53,7 +52,7 @@ impl RustAuthConfig {
 
         Ok(Self {
             backend,
-            broker_version: non_empty(cstr_to_string(config.broker_version)),
+            broker_version: non_empty(ffi::c_string_or_empty(config.broker_version)),
             http_timeout_ms: sanitize_timeout(config.http_timeout_ms, 5000),
             shutdown_timeout_ms: sanitize_timeout(config.shutdown_timeout_ms, 1000),
             auth_cache_seconds: sanitize_non_negative(config.auth_cache_seconds, 30),
@@ -103,14 +102,15 @@ fn parse_options(
 
     for i in 0..option_count {
         // Duplicate keys are allowed; later values win to match Mosquitto's last-option semantics.
-        // SAFETY: options_ptr points to an array with option_count elements owned by the C shim.
+        // SAFETY: `options_ptr` was validated as non-null above, `i` stays within
+        // `0..option_count`, and each element is borrowed only for this loop iteration.
         let opt = unsafe { &*options_ptr.add(i as usize) };
-        let key = cstr_to_string(opt.key);
+        let key = ffi::c_string_or_empty(opt.key);
         if key.is_empty() {
             continue;
         }
 
-        let value = cstr_to_string(opt.value);
+        let value = ffi::c_string_or_empty(opt.value);
         options.insert(key, value);
     }
 
@@ -212,17 +212,6 @@ fn sanitize_non_negative(value: i32, default_value: i32) -> i32 {
         return default_value;
     }
     value
-}
-
-fn cstr_to_string(ptr: *const c_char) -> String {
-    if ptr.is_null() {
-        return String::new();
-    }
-
-    // SAFETY: Caller provides valid NUL-terminated C strings for option keys/values.
-    unsafe { CStr::from_ptr(ptr) }
-        .to_string_lossy()
-        .into_owned()
 }
 
 fn non_empty(value: String) -> Option<String> {

@@ -20,7 +20,7 @@ pub struct mosquitto_opt {
 #[allow(non_camel_case_types)]
 /// Broker log callback signature supplied by the C shim.
 pub type rust_auth_log_callback_fn =
-    Option<unsafe extern "C" fn(level: c_int, message: *const c_char, userdata: *mut c_void)>;
+    Option<extern "C" fn(level: c_int, message: *const c_char, userdata: *mut c_void)>;
 
 #[allow(non_camel_case_types)]
 #[repr(C)]
@@ -116,11 +116,44 @@ pub(crate) fn c_string_lossy_or_empty<'a>(ptr: *const c_char) -> Cow<'a, str> {
         return Cow::Borrowed("");
     }
 
-    // SAFETY: Callers only pass pointers received from the C shim callback ABI.
+    // SAFETY: Callers only pass pointers received from the C shim. The pointer
+    // is expected to reference a live NUL-terminated string for the duration of
+    // the current FFI callback or startup call.
     unsafe { CStr::from_ptr(ptr) }.to_string_lossy()
 }
 
 /// Converts a possibly-null C string pointer to an owned Rust string.
 pub(crate) fn c_string_or_empty(ptr: *const c_char) -> String {
     c_string_lossy_or_empty(ptr).into_owned()
+}
+
+/// Converts a possibly-null C string pointer to raw bytes without the trailing NUL.
+pub(crate) fn c_bytes_or_empty<'a>(ptr: *const c_char) -> &'a [u8] {
+    if ptr.is_null() {
+        return &[];
+    }
+
+    // SAFETY: Callers only pass pointers received from the C shim. The pointer
+    // is expected to reference a live NUL-terminated string for the duration of
+    // the current FFI callback or startup call.
+    unsafe { CStr::from_ptr(ptr) }.to_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CString;
+
+    #[test]
+    fn c_helpers_handle_null_and_non_utf8_inputs() {
+        let invalid_utf8 = CString::new(b"secret\xff".to_vec()).expect("cstring");
+
+        assert_eq!(c_string_lossy_or_empty(std::ptr::null()), "");
+        assert_eq!(c_string_or_empty(std::ptr::null()), "");
+        assert_eq!(c_bytes_or_empty(std::ptr::null()), b"");
+
+        assert_eq!(c_string_lossy_or_empty(invalid_utf8.as_ptr()), "secret\u{fffd}");
+        assert_eq!(c_string_or_empty(invalid_utf8.as_ptr()), "secret\u{fffd}");
+        assert_eq!(c_bytes_or_empty(invalid_utf8.as_ptr()), b"secret\xff");
+    }
 }
