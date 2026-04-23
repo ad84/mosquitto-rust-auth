@@ -7,6 +7,8 @@ AUDIT_SCRIPT := scripts/audit-rust-auth.sh
 SCENARIO_SCRIPT := docker-tests/run-scenario.sh
 ARM64_SCENARIO_SCRIPT := arm64/run-scenario.sh
 
+CONTAINER_CLI ?= docker
+
 BROKER_IMAGE ?= mosquitto-rust-auth:dev
 FILES_TEST_IMAGE ?= mosquitto-rust-auth-files-test:dev
 BACKEND_FIXTURE_IMAGE ?= mosquitto-rust-auth-backend-fixture:dev
@@ -32,19 +34,19 @@ audit:
 
 .PHONY: docker-broker
 docker-broker:
-	docker build --target broker -t $(BROKER_IMAGE) .
+	$(CONTAINER_CLI) build --target broker -t $(BROKER_IMAGE) .
 
 .PHONY: docker-files-test
 docker-files-test:
-	docker build -f docker-tests/Dockerfile.tests --target files-test-broker -t $(FILES_TEST_IMAGE) .
+	$(CONTAINER_CLI) build -f docker-tests/Dockerfile.tests --target files-test-broker -t $(FILES_TEST_IMAGE) .
 
 .PHONY: docker-backend-fixture
 docker-backend-fixture:
-	docker build -f docker-tests/Dockerfile.backend-fixture -t $(BACKEND_FIXTURE_IMAGE) .
+	$(CONTAINER_CLI) build -f docker-tests/Dockerfile.backend-fixture -t $(BACKEND_FIXTURE_IMAGE) .
 
 .PHONY: docker-mqtt-tests
 docker-mqtt-tests:
-	docker build -f docker-tests/Dockerfile.mqtt-tests -t $(MQTT_TESTS_IMAGE) .
+	$(CONTAINER_CLI) build -f docker-tests/Dockerfile.mqtt-tests -t $(MQTT_TESTS_IMAGE) .
 
 .PHONY: scenario
 scenario:

@@ -36,13 +36,35 @@ make docker-broker
 
 The wrapped command is `docker build --target broker -t mosquitto-rust-auth:dev .`, so Docker continues to build the Alpine runtime image from the explicit musl-oriented broker stage.
 
+To drive the same target through Podman instead of Docker:
+
+```sh
+make docker-broker CONTAINER_CLI=podman
+```
+
+For Podman and OCI-oriented local builds, use the top-level Dockerfile directly:
+
+```sh
+podman build --format oci --target broker -t mosquitto-rust-auth:dev .
+```
+
+The main broker Dockerfile keeps the cache-mounted build steps and uses fully qualified base images so `podman build` works without short-name registry prompts.
+
 Run:
 
 ```sh
 docker run --rm -p 1883:1883 mosquitto-rust-auth:dev
 ```
 
+With Podman:
+
+```sh
+podman run --rm -p 1883:1883 mosquitto-rust-auth:dev
+```
+
 That default image is only the broker plus plugin binary, with the shipped default config rooted at `/mosquitto/config`. If you want to replace the broker configuration, mount your own config directory over `/mosquitto/config`.
+
+For arm64 artifact export, `arm64/build-images.sh` now prefers Podman when available and writes OCI archives that can be loaded with either `podman load -i ...` or `docker load -i ...`.
 
 For the self-contained files-backend proof image used by test flows, build the dedicated test Dockerfile:
 
@@ -66,7 +88,9 @@ The nested compose harness now covers these local scenarios:
 - `broker-mtls-acl`: files backend in ACL-only registration mode with broker mTLS client auth on port `8883`.
 - `broker-wss`: files backend with secure WebSockets on port `8884`.
 - `http-plain`: native HTTP backend against a self-contained local backend fixture.
+- `http-cache`: native HTTP backend with auth and ACL caching enabled, verified through repeated identical publishes.
 - `jwt-plain`: remote JWT backend against the same local backend fixture.
+- `jwt-cache`: remote JWT backend with auth and ACL caching enabled, verified through repeated identical publishes.
 
 Run one scenario:
 

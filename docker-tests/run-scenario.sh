@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [ "$#" -gt 1 ]; then
-  echo "usage: $0 [all|plain|broker-mqtt-tls|broker-mtls-acl|broker-wss|http-plain|jwt-plain]" >&2
+  echo "usage: $0 [all|plain|broker-mqtt-tls|broker-mtls-acl|broker-wss|http-plain|http-cache|jwt-plain|jwt-cache]" >&2
   exit 1
 fi
 
@@ -15,6 +15,7 @@ compose_build="${MOSQUITTO_RUST_AUTH_COMPOSE_BUILD:-true}"
 pooling_client_count="${MOSQUITTO_RUST_AUTH_POOLING_CLIENT_COUNT:-12}"
 pooling_min_requests="${MOSQUITTO_RUST_AUTH_POOLING_MIN_REQUESTS:-10}"
 pooling_min_reuse_ratio="${MOSQUITTO_RUST_AUTH_POOLING_MIN_REUSE_RATIO:-1.5}"
+cache_replay_count="${MOSQUITTO_RUST_AUTH_CACHE_REPLAY_COUNT:-3}"
 cert_dir="$(mktemp -d)"
 validation_started_at="$(date +%s)"
 
@@ -237,6 +238,74 @@ process.stdin.on("end", () => {
   console.log(
     `verified ${backendKind} pooling: ${requestCount} requests across ${connectionCount} connections (reuse ratio ${reuseRatio.toFixed(2)})`,
   );
+});
+EOF
+}
+
+run_cache_replay() {
+  local broker_url="$1"
+  local username="$2"
+  local password="$3"
+  local client_id="$4"
+  local attempt
+
+  log_step "Replaying identical publish checks via $broker_url ${cache_replay_count} times"
+  for ((attempt = 1; attempt <= cache_replay_count; attempt += 1)); do
+    run_mqtt_test "$broker_url" \
+      -e MOSQUITTO_RUST_AUTH_MQTT_SCENARIO=publish-allow \
+      -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME="$username" \
+      -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD="$password" \
+      -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID="$client_id" \
+      -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic \
+      -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=cache-check-"$attempt"
+  done
+}
+
+assert_cache_stats() {
+  local backend_kind="$1"
+  local stats_json
+
+  stats_json="$(fetch_fixture_stats)"
+  printf '%s' "$stats_json" | node - "$backend_kind" <<'EOF'
+let input = "";
+
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+});
+
+process.stdin.on("end", () => {
+  const backendKind = process.argv[2];
+  const stats = JSON.parse(input);
+  const userRoute = backendKind === "jwt" ? "/jwt/user" : "/http/user";
+  const aclRoute = backendKind === "jwt" ? "/jwt/acl" : "/http/acl";
+  const userCount = stats.routes?.[userRoute] ?? 0;
+  const aclCount = stats.routes?.[aclRoute] ?? 0;
+  const totalRequests = stats.total_requests ?? 0;
+  const unexpectedTraffic = Object.entries(stats.routes ?? {}).filter(
+    ([path, count]) => path !== userRoute && path !== aclRoute && count !== 0,
+  );
+
+  if (userCount !== 1) {
+    console.error(`expected exactly one ${userRoute} backend request after cache replay: ${input}`);
+    process.exit(1);
+  }
+
+  if (aclCount !== 1) {
+    console.error(`expected exactly one ${aclRoute} backend request after cache replay: ${input}`);
+    process.exit(1);
+  }
+
+  if (totalRequests !== 2) {
+    console.error(`expected exactly two backend requests after cache replay: ${input}`);
+    process.exit(1);
+  }
+
+  if (unexpectedTraffic.length > 0) {
+    console.error(`unexpected backend traffic during cache replay: ${input}`);
+    process.exit(1);
+  }
+
+  console.log(`verified ${backendKind} cache replay: ${totalRequests} backend requests across repeated identical publishes`);
 });
 EOF
 }
@@ -552,9 +621,11 @@ run_scenario() {
   export MOSQUITTO_RUST_AUTH_AUTH_CONFIG="$script_dir/conf.d/$auth_config"
   export MOSQUITTO_RUST_AUTH_LISTENER_CONFIG="$script_dir/listeners/$listener_config"
 
-  if [ "$name" = "http-plain" ] || [ "$name" = "jwt-plain" ]; then
-    services=(backend broker)
-  fi
+  case "$name" in
+    http-plain|http-cache|jwt-plain|jwt-cache)
+      services=(backend broker)
+      ;;
+  esac
 
   compose_up "${services[@]}"
 
@@ -601,6 +672,19 @@ run_scenario() {
       reset_fixture_stats
       assert_fixture_stats_cleared
       ;;
+    http-cache)
+      wait_for_broker mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_plain_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      run_cache_replay "$broker_url" test_user test_password test-client
+      assert_cache_stats http
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
     jwt-plain)
       wait_for_broker mqtt://broker:1883 \
         -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
@@ -612,6 +696,19 @@ run_scenario() {
       assert_fixture_unknown_routes_ignored
       run_pooling_burst "$broker_url" test-jwt unused
       assert_pooling_stats jwt
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    jwt-cache)
+      wait_for_broker mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_jwt_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      run_cache_replay "$broker_url" test-jwt unused test-client
+      assert_cache_stats jwt
       reset_fixture_stats
       assert_fixture_stats_cleared
       ;;
@@ -636,7 +733,9 @@ case "$scenario_arg" in
     run_scenario broker-mtls-acl files-acl-only.conf mtls-acl.conf mqtts://broker:8883
     run_scenario broker-wss files.conf wss.conf wss://broker:8884
     run_scenario http-plain http.conf plain.conf mqtt://broker:1883
+    run_scenario http-cache http-cache.conf plain.conf mqtt://broker:1883
     run_scenario jwt-plain jwt.conf plain.conf mqtt://broker:1883
+    run_scenario jwt-cache jwt-cache.conf plain.conf mqtt://broker:1883
     ;;
   plain)
     run_scenario plain files.conf plain.conf mqtt://broker:1883
@@ -653,8 +752,14 @@ case "$scenario_arg" in
   http-plain)
     run_scenario http-plain http.conf plain.conf mqtt://broker:1883
     ;;
+  http-cache)
+    run_scenario http-cache http-cache.conf plain.conf mqtt://broker:1883
+    ;;
   jwt-plain)
     run_scenario jwt-plain jwt.conf plain.conf mqtt://broker:1883
+    ;;
+  jwt-cache)
+    run_scenario jwt-cache jwt-cache.conf plain.conf mqtt://broker:1883
     ;;
   *)
     echo "unknown scenario: $scenario_arg" >&2

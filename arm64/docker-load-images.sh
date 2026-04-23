@@ -3,6 +3,7 @@ set -eu
 
 script_dir="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 artifact_dir="${ARTIFACT_DIR:-$script_dir/artifacts}"
+container_cli="${CONTAINER_CLI:-}"
 
 : "${MOSQUITTO_RUST_AUTH_BROKER_IMAGE:=mosquitto-rust-auth-broker-arm64:latest}"
 : "${MOSQUITTO_RUST_AUTH_MQTT_TESTS_IMAGE:=mosquitto-rust-auth-mqtt-tests-arm64:latest}"
@@ -12,9 +13,15 @@ mosquitto-rust-auth-broker-arm64.tar
 mosquitto-rust-auth-mqtt-tests-arm64.tar
 "
 
-if ! command -v docker >/dev/null 2>&1; then
-  echo "docker command not found" >&2
-  exit 1
+if [ -z "$container_cli" ]; then
+  if command -v podman >/dev/null 2>&1; then
+    container_cli=podman
+  elif command -v docker >/dev/null 2>&1; then
+    container_cli=docker
+  else
+    echo "podman or docker command not found" >&2
+    exit 1
+  fi
 fi
 
 missing=0
@@ -33,15 +40,15 @@ if [ "$missing" -ne 0 ]; then
 fi
 
 for tar_file in "$artifact_dir"/*.tar; do
-  echo "[arm64-load] docker load < $tar_file"
-  docker load < "$tar_file"
+  echo "[arm64-load] $container_cli load -i $tar_file"
+  "$container_cli" load -i "$tar_file"
 done
 
 for image in "$MOSQUITTO_RUST_AUTH_BROKER_IMAGE" "$MOSQUITTO_RUST_AUTH_MQTT_TESTS_IMAGE"; do
-  if ! docker image inspect "$image" >/dev/null 2>&1; then
+  if ! "$container_cli" image inspect "$image" >/dev/null 2>&1; then
     echo "[arm64-load] expected image is missing after load: $image" >&2
     exit 1
   fi
 done
 
-echo "[arm64-load] loaded images"
+echo "[arm64-load] loaded images with $container_cli"
