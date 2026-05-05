@@ -2,6 +2,22 @@
 //!
 //! JWT mode reuses the HTTP transport machinery, but it treats the broker's
 //! username field as a bearer token and typically sends empty request bodies.
+//!
+//! # Go / TypeScript orientation
+//!
+//! In this backend the MQTT client's `username` field carries a JWT string
+//! rather than a human-readable name.  The backend forwards that token as an
+//! HTTP `Authorization: Bearer <token>` header.  The remote server validates
+//! the JWT and responds with grant/reject.
+//!
+//! The structure mirrors `HttpBackend` almost exactly — the key difference is
+//! `json_empty_as_null: true` on each endpoint, which serialises missing
+//! request fields as JSON `null` rather than empty strings, matching the
+//! contract some JWT servers expect.
+//!
+//! The `request_executor` field is the same swappable function-pointer slot
+//! described in `http.rs`, enabling the same test-injection pattern used by
+//! the HTTP backend.
 
 use crate::config::RustAuthConfig;
 use crate::ffi;

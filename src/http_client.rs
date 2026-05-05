@@ -3,6 +3,28 @@
 //! The HTTP and JWT backends differ mostly in how they map broker fields into
 //! HTTP parameters. This module centralizes request construction, encoding, and
 //! response parsing so both backends follow the same transport contract.
+//!
+//! # Go / TypeScript orientation
+//!
+//! `pub trait TransportDebugLogger: Send + Sync` is an interface with
+//! *trait bounds*.  `Send` means values of this type can be moved to another
+//! thread (like Go's normal value semantics).  `Sync` means shared references
+//! (`&T`) can be sent to another thread (like protecting data with a
+//! `sync.RWMutex` that allows concurrent reads).  Both bounds are required
+//! because the logger is stored inside `Arc` and accessed from multiple
+//! threads.
+//!
+//! `pub fn debug_lazy<F: FnOnce() -> String>` is a *generic function* — `F` is
+//! a type parameter constrained to be a callable that produces a `String`.  In
+//! Go you'd write `func DebugLazy(logger Logger, formatter func() string)`.
+//! In TypeScript you'd write `debugLazy(logger: Logger, formatter: () => string)`.
+//! The lazy evaluation avoids building the debug string when debug logging is
+//! disabled — the same optimisation as Go's `if logger.IsDebug() { ... }` guard.
+//!
+//! `ResponseMode` and `ParamsMode` are plain C-like enums — equivalent to
+//! TypeScript's `const enum` or Go's `const (... = iota)` block.  They are
+//! `#[derive(Copy, Clone)]` which means they are bitwise-copyable (no heap
+//! allocation, no reference counting), just like integers.
 
 use std::io::{self, Read};
 use std::sync::Arc;

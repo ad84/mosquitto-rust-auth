@@ -4,6 +4,24 @@
 //! normalizes broker options, `backend` implements the concrete auth providers,
 //! and `core` coordinates lifecycle, logging, and caching. This file keeps the
 //! exported symbols intentionally thin so the unsafe surface stays small.
+//!
+//! # Go / TypeScript orientation
+//!
+//! In Go you expose C-callable symbols via `//export FunctionName` in a cgo
+//! file.  In TypeScript/Node you use `napi_register_module_v1` or a binding
+//! generator.  Here, `pub extern "C" fn` combined with `#[no_mangle]` does the
+//! same job: it prevents Rust's name-mangling (which would otherwise turn
+//! `rust_auth_core_create` into something like
+//! `_ZN8mymodule17rust_auth_core_create...`) so the C linker can find the
+//! symbol by its plain name.
+//!
+//! # Panic safety
+//!
+//! Rust panics must not unwind across an FFI boundary — doing so is undefined
+//! behavior (similar to a Go goroutine panic escaping past a `recover()`
+//! boundary into C).  The `ffi_catch_or` / `ffi_catch_void` helpers wrap every
+//! exported function body in `std::panic::catch_unwind` so any unexpected panic
+//! is converted into a safe error return instead of crashing the broker.
 
 mod backend;
 mod cache;
@@ -28,6 +46,12 @@ const RUST_AUTH_PLUGIN_VERSION_CSTR: &str = concat!(env!("CARGO_PKG_VERSION"), "
 // The Rust crate exports the exact C ABI surface the shim expects. Each entry
 // point is intentionally thin: validate raw pointers, translate the opaque
 // handle, then hand control to the safe Rust core.
+
+// Converts the opaque C handle pointer back to a Rust reference.
+// The `'a` lifetime annotation means the returned reference is only valid for
+// the same scope as the raw pointer — Rust's borrow checker enforces this
+// statically.  In Go you'd do `(*RustAuthCoreHandle)(unsafe.Pointer(handle))`;
+// in TypeScript with napi you'd call `napi_unwrap`.
 fn as_handle<'a>(handle: *mut rust_auth_core_handle) -> Option<&'a RustAuthCoreHandle> {
     if handle.is_null() {
         return None;
@@ -39,6 +63,11 @@ fn as_handle<'a>(handle: *mut rust_auth_core_handle) -> Option<&'a RustAuthCoreH
     Some(unsafe { &*(handle as *mut RustAuthCoreHandle) })
 }
 
+// Executes the closure and returns its value; returns `default` if the closure
+// panics.  This is the Rust equivalent of Go's `defer func() { recover() }()`
+// pattern applied at an FFI boundary.  `AssertUnwindSafe` is needed because
+// the compiler cannot statically prove that the raw-pointer data touched inside
+// the closure is safe to abandon mid-panic; we manually assert it is.
 fn ffi_catch_or<T, F>(default: T, f: F) -> T
 where
     F: FnOnce() -> T,
@@ -46,6 +75,8 @@ where
     panic::catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
 }
 
+// Like `ffi_catch_or` but for functions that return nothing (`()`).  Panics
+// from void callbacks are silently discarded rather than propagated.
 fn ffi_catch_void<F>(f: F)
 where
     F: FnOnce(),

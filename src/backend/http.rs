@@ -2,6 +2,21 @@
 //!
 //! This backend maps broker auth requests into the legacy HTTP plugin contract
 //! and delegates request encoding and response parsing to `http_client`.
+//!
+//! # Go / TypeScript orientation
+//!
+//! `type RequestExecutor = fn(...)` is a *function pointer type alias*.  In Go
+//! the equivalent is `type RequestExecutor func(...)`.  In TypeScript it would
+//! be `type RequestExecutor = (...args: ...) => result`.  The field
+//! `request_executor: RequestExecutor` on `HttpBackend` allows unit tests to
+//! swap in a recording stub at construction time without touching the
+//! production code path — the same pattern as dependency injection via a
+//! function argument in Go or a mock function in Jest.
+//!
+//! `Arc<dyn TransportDebugLogger>` is a shared reference-counted pointer to a
+//! logger interface.  In Go you'd hold an `io.Writer` or custom `Logger`
+//! interface; in TypeScript you'd pass a `Logger` interface.  `Arc` is needed
+//! because `CoreLogger` is also held by the core, so ownership is shared.
 
 use crate::config::RustAuthConfig;
 use crate::ffi;

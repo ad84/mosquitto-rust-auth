@@ -3,6 +3,20 @@
 //! The core depends on this synchronous interface rather than on a concrete
 //! backend so future cache backends (for example Redis) can be introduced
 //! without rewriting the callback path.
+//!
+//! # Go / TypeScript orientation
+//!
+//! `pub(crate) trait CacheService` defines an *interface* visible only inside
+//! this crate (like Go's unexported interfaces, or TypeScript's
+//! `interface CacheService` in a non-exported module).  Any type that
+//! implements `get`, `put`, `remove`, and `clear` satisfies the trait.
+//!
+//! `Arc<dyn CacheService>` is a shared, reference-counted pointer to a
+//! heap-allocated value whose concrete type is hidden behind the trait.
+//! In Go this would be an interface value (e.g. `CacheService`) stored in a
+//! struct; in TypeScript it would be an object satisfying the interface stored
+//! as a field.  The `Arc` wrapper is needed because the cache is shared between
+//! the core and potentially multiple threads calling auth callbacks concurrently.
 
 use std::sync::Arc;
 use std::time::Duration;

@@ -3,6 +3,20 @@
 //! The C shim passes raw pointers and loosely validated option arrays. This
 //! module converts that input into owned Rust values, applies defaults, and
 //! rejects backend-specific misconfiguration before the core is constructed.
+//!
+//! # Go / TypeScript orientation
+//!
+//! In Go you'd return `(Config, error)` from a `ParseConfig` function.  In
+//! TypeScript you'd return a `Config | Error` discriminated union or throw.
+//! Rust uses `Result<T, E>`: `Ok(value)` on success and `Err(code)` on
+//! failure.  The `?` operator (used extensively below) is shorthand for
+//! "return `Err(...)` early if this sub-call failed", equivalent to Go's
+//! `if err != nil { return err }` idiom.
+//!
+//! - `Option<T>` is the null-safety type: `Some(value)` or `None`.  It maps
+//!   to TypeScript's `T | undefined` or Go's pointer-to-T (nil meaning absent).
+//! - `HashMap<K, V>` is an unordered key-value map, equivalent to Go's
+//!   `map[K]V` or TypeScript's `Map<K, V>` / `Record<string, V>`.
 
 use std::collections::HashMap;
 

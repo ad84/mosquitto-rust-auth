@@ -3,6 +3,26 @@
 //! The backend eagerly loads password and ACL data during startup, then serves
 //! auth requests without further file I/O. This preserves predictable callback
 //! latency at the cost of requiring a restart to pick up on-disk changes.
+//!
+//! # Go / TypeScript orientation
+//!
+//! The file parsing uses Rust's iterator-based I/O.  `BufReader::lines()`
+//! returns an iterator (like Go's `bufio.Scanner` or TypeScript's async
+//! generator).  The `for (line_number, line) in reader.lines().enumerate()`
+//! loop is equivalent to Go's:
+//! ```go
+//! scanner := bufio.NewScanner(f)
+//! for lineNum := 0; scanner.Scan(); lineNum++ { ... }
+//! ```
+//!
+//! Pattern matching with `match` replaces Go's `switch` statements or
+//! TypeScript's `switch` / discriminated-union narrowing — but Rust's
+//! `match` is exhaustive: the compiler rejects code that doesn't handle every
+//! possible variant.
+//!
+//! `HashMap::entry(...).or_default()` is the idiomatic Rust "get or insert
+//! default" pattern.  In Go it would be `if _, ok := m[k]; !ok { m[k] = T{} }`;
+//! in TypeScript it would be `m.get(k) ?? m.set(k, defaultValue).get(k)!`.
 
 use std::collections::HashMap;
 use std::fs::File;
