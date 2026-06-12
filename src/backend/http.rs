@@ -21,21 +21,20 @@
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
-    build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode,
-    ResponseMode, TransportDebugLogger,
+    HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode, ResponseMode,
+    TransportDebugLogger, build_agent, execute_request,
 };
 use std::sync::Arc;
 
 // Swappable executor hook used by unit tests to observe outbound requests.
-type RequestExecutor =
-    fn(
-        &ureq::Agent,
-        &HttpEndpoint,
-        &HttpRequestParams,
-        Option<&str>,
-        &str,
-        &dyn TransportDebugLogger,
-    ) -> ffi::rust_auth_auth_result;
+type RequestExecutor = fn(
+    &ureq::Agent,
+    &HttpEndpoint,
+    &HttpRequestParams,
+    Option<&str>,
+    &str,
+    &dyn TransportDebugLogger,
+) -> ffi::rust_auth_auth_result;
 
 // Implements the classic username/password remote backend. It delegates all HTTP
 // serialization details to `http_client` and focuses on option mapping.

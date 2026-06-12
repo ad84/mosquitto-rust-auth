@@ -40,7 +40,7 @@ use libc::{c_char, c_int, c_void};
 use sha2::{Digest, Sha256};
 
 use crate::backend::{self, Backend};
-use crate::cache::{build_cache_service, CacheBucket, CacheService};
+use crate::cache::{CacheBucket, CacheService, build_cache_service};
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::TransportDebugLogger;
@@ -157,12 +157,11 @@ impl CoreLogger {
             sink.snapshot()
         };
 
-        if self.log_to_broker {
-            if let Some(cb) = callback {
-                if let Ok(c_line) = CString::new(line.clone()) {
-                    cb(Self::map_broker_log_level(level), c_line.as_ptr(), userdata);
-                }
-            }
+        if self.log_to_broker
+            && let Some(cb) = callback
+            && let Ok(c_line) = CString::new(line.clone())
+        {
+            cb(Self::map_broker_log_level(level), c_line.as_ptr(), userdata);
         }
 
         if self.log_to_stderr {
@@ -571,8 +570,8 @@ fn sha256_hex_bytes(input: &[u8]) -> String {
 mod tests {
     use super::*;
     use std::ffi::CString;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::thread;
 
     #[derive(Default)]
@@ -685,11 +684,7 @@ mod tests {
         (username, client_id, topic, request)
     }
 
-    extern "C" fn record_log_callback(
-        level: c_int,
-        message: *const c_char,
-        userdata: *mut c_void,
-    ) {
+    extern "C" fn record_log_callback(level: c_int, message: *const c_char, userdata: *mut c_void) {
         // SAFETY: Tests pass a valid pointer to a live `Mutex<Vec<...>>` for the
         // duration of the callback.
         let sink = unsafe { &*(userdata as *const Mutex<Vec<(c_int, String)>>) };

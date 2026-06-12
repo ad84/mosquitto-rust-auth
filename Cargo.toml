@@ -1,7 +1,12 @@
 [package]
 name = "mosquitto-rust-auth"
 version = "0.1.1"
-edition = "2021"
+edition = "2024"
+rust-version = "1.95"
+description = "Rust auth core and C shim support for Mosquitto authentication backends"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ad84/mosquitto-rust-auth"
+keywords = ["mosquitto", "mqtt", "authentication", "ffi"]
 build = "build.rs"
 
 [lib]
@@ -9,19 +14,23 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 argon2 = "0.5"
-bcrypt = "0.15"
+bcrypt = "0.19"
 form_urlencoded = "1"
 hex = "0.4"
 libc = "0.2"
 moka = { version = "0.12", features = ["sync"] }
-rand = "0.8"
+rand = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-ureq = { version = "2", default-features = true }
+sha2 = "0.11"
+ureq = { version = "3", default-features = true }
 
 [build-dependencies]
 cc = "1.1"
+
+[lints.rust]
+unsafe_attr_outside_unsafe = "deny"
+unsafe_op_in_unsafe_fn = "deny"
 
 [profile.release]
 overflow-checks = true

@@ -9,8 +9,8 @@
 //!
 //! In Go you expose C-callable symbols via `//export FunctionName` in a cgo
 //! file.  In TypeScript/Node you use `napi_register_module_v1` or a binding
-//! generator.  Here, `pub extern "C" fn` combined with `#[no_mangle]` does the
-//! same job: it prevents Rust's name-mangling (which would otherwise turn
+//! generator.  Here, `pub extern "C" fn` combined with `#[unsafe(no_mangle)]`
+//! does the same job: it prevents Rust's name-mangling (which would otherwise turn
 //! `rust_auth_core_create` into something like
 //! `_ZN8mymodule17rust_auth_core_create...`) so the C linker can find the
 //! symbol by its plain name.
@@ -36,9 +36,9 @@ use libc::{c_char, c_void};
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::ffi::{
-    rust_auth_auth_acl_request, rust_auth_auth_result, rust_auth_auth_user_request,
-    rust_auth_core_config, rust_auth_core_handle, rust_auth_log_callback_fn, rust_auth_log_level,
-    MOSQ_ERR_INVAL, MOSQ_ERR_SUCCESS,
+    MOSQ_ERR_INVAL, MOSQ_ERR_SUCCESS, rust_auth_auth_acl_request, rust_auth_auth_result,
+    rust_auth_auth_user_request, rust_auth_core_config, rust_auth_core_handle,
+    rust_auth_log_callback_fn, rust_auth_log_level,
 };
 
 const RUST_AUTH_PLUGIN_VERSION_CSTR: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
@@ -52,7 +52,7 @@ const RUST_AUTH_PLUGIN_VERSION_CSTR: &str = concat!(env!("CARGO_PKG_VERSION"), "
 // the same scope as the raw pointer — Rust's borrow checker enforces this
 // statically.  In Go you'd do `(*RustAuthCoreHandle)(unsafe.Pointer(handle))`;
 // in TypeScript with napi you'd call `napi_unwrap`.
-fn as_handle<'a>(handle: *mut rust_auth_core_handle) -> Option<&'a RustAuthCoreHandle> {
+unsafe fn as_handle<'a>(handle: *mut rust_auth_core_handle) -> Option<&'a RustAuthCoreHandle> {
     if handle.is_null() {
         return None;
     }
@@ -84,11 +84,15 @@ where
     let _ = panic::catch_unwind(AssertUnwindSafe(f));
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Marks the beginning of a broker callback so shutdown can wait for in-flight work.
-pub extern "C" fn rust_auth_core_enter_callback(handle: *mut rust_auth_core_handle) -> bool {
+///
+/// # Safety
+///
+/// `handle` must be null or a live pointer returned by `rust_auth_core_create`.
+pub unsafe extern "C" fn rust_auth_core_enter_callback(handle: *mut rust_auth_core_handle) -> bool {
     ffi_catch_or(false, || {
-        let Some(handle) = as_handle(handle) else {
+        let Some(handle) = (unsafe { as_handle(handle) }) else {
             return false;
         };
 
@@ -96,11 +100,15 @@ pub extern "C" fn rust_auth_core_enter_callback(handle: *mut rust_auth_core_hand
     })
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Releases a callback slot previously acquired with `rust_auth_core_enter_callback`.
-pub extern "C" fn rust_auth_core_leave_callback(handle: *mut rust_auth_core_handle) {
+///
+/// # Safety
+///
+/// `handle` must be null or a live pointer returned by `rust_auth_core_create`.
+pub unsafe extern "C" fn rust_auth_core_leave_callback(handle: *mut rust_auth_core_handle) {
     ffi_catch_void(|| {
-        let Some(handle) = as_handle(handle) else {
+        let Some(handle) = (unsafe { as_handle(handle) }) else {
             return;
         };
 
@@ -108,11 +116,15 @@ pub extern "C" fn rust_auth_core_leave_callback(handle: *mut rust_auth_core_hand
     });
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Switches the core into shutdown mode so new callbacks are rejected.
-pub extern "C" fn rust_auth_core_begin_shutdown(handle: *mut rust_auth_core_handle) {
+///
+/// # Safety
+///
+/// `handle` must be null or a live pointer returned by `rust_auth_core_create`.
+pub unsafe extern "C" fn rust_auth_core_begin_shutdown(handle: *mut rust_auth_core_handle) {
     ffi_catch_void(|| {
-        let Some(handle) = as_handle(handle) else {
+        let Some(handle) = (unsafe { as_handle(handle) }) else {
             return;
         };
 
@@ -120,15 +132,21 @@ pub extern "C" fn rust_auth_core_begin_shutdown(handle: *mut rust_auth_core_hand
     });
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Replaces the broker log callback used for forwarding Rust log messages.
-pub extern "C" fn rust_auth_core_set_log_callback(
+///
+/// # Safety
+///
+/// `handle` must be null or a live pointer returned by `rust_auth_core_create`.
+/// When `callback` is `Some`, `userdata` must remain valid for every callback
+/// invocation that uses it.
+pub unsafe extern "C" fn rust_auth_core_set_log_callback(
     handle: *mut rust_auth_core_handle,
     callback: rust_auth_log_callback_fn,
     userdata: *mut c_void,
 ) {
     ffi_catch_void(|| {
-        let Some(handle) = as_handle(handle) else {
+        let Some(handle) = (unsafe { as_handle(handle) }) else {
             return;
         };
 
@@ -136,16 +154,22 @@ pub extern "C" fn rust_auth_core_set_log_callback(
     });
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Forwards a broker-facing log line through the configured sinks.
-pub extern "C" fn rust_auth_core_log(
+///
+/// # Safety
+///
+/// `handle` must be null or a live pointer returned by `rust_auth_core_create`.
+/// `component` and `message` must be null or valid NUL-terminated C strings for
+/// the duration of this call.
+pub unsafe extern "C" fn rust_auth_core_log(
     handle: *mut rust_auth_core_handle,
     level: rust_auth_log_level,
     component: *const libc::c_char,
     message: *const libc::c_char,
 ) {
     ffi_catch_void(|| {
-        let Some(handle) = as_handle(handle) else {
+        let Some(handle) = (unsafe { as_handle(handle) }) else {
             return;
         };
 
@@ -153,15 +177,22 @@ pub extern "C" fn rust_auth_core_log(
     });
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Returns the plugin version compiled from Cargo metadata.
 pub extern "C" fn rust_auth_core_version() -> *const c_char {
     RUST_AUTH_PLUGIN_VERSION_CSTR.as_ptr() as *const c_char
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Creates the Rust core and returns an opaque handle for subsequent callbacks.
-pub extern "C" fn rust_auth_core_create(
+///
+/// # Safety
+///
+/// `config` and `handle_out` may be null. When non-null, `config` must point to
+/// a valid `rust_auth_core_config` for the duration of this call, including any
+/// option strings it references, and `handle_out` must point to writable storage
+/// for one handle pointer.
+pub unsafe extern "C" fn rust_auth_core_create(
     config: *const rust_auth_core_config,
     handle_out: *mut *mut rust_auth_core_handle,
 ) -> libc::c_int {
@@ -193,9 +224,16 @@ pub extern "C" fn rust_auth_core_create(
     })
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Executes username/password authorization and writes the auth result to `result_out`.
-pub extern "C" fn rust_auth_core_auth_user(
+///
+/// # Safety
+///
+/// `handle` must be a live pointer returned by `rust_auth_core_create`.
+/// `request` and `result_out` may be null. When non-null, `request` must point
+/// to a valid request for this call and `result_out` must point to writable
+/// storage for one auth result.
+pub unsafe extern "C" fn rust_auth_core_auth_user(
     handle: *mut rust_auth_core_handle,
     request: *const rust_auth_auth_user_request,
     result_out: *mut rust_auth_auth_result,
@@ -207,7 +245,7 @@ pub extern "C" fn rust_auth_core_auth_user(
             return MOSQ_ERR_INVAL;
         }
 
-        let Some(handle) = as_handle(handle) else {
+        let Some(handle) = (unsafe { as_handle(handle) }) else {
             return MOSQ_ERR_INVAL;
         };
 
@@ -222,9 +260,16 @@ pub extern "C" fn rust_auth_core_auth_user(
     })
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Executes ACL authorization and writes the auth result to `result_out`.
-pub extern "C" fn rust_auth_core_auth_acl(
+///
+/// # Safety
+///
+/// `handle` must be a live pointer returned by `rust_auth_core_create`.
+/// `request` and `result_out` may be null. When non-null, `request` must point
+/// to a valid request for this call and `result_out` must point to writable
+/// storage for one auth result.
+pub unsafe extern "C" fn rust_auth_core_auth_acl(
     handle: *mut rust_auth_core_handle,
     request: *const rust_auth_auth_acl_request,
     result_out: *mut rust_auth_auth_result,
@@ -234,7 +279,7 @@ pub extern "C" fn rust_auth_core_auth_acl(
             return MOSQ_ERR_INVAL;
         }
 
-        let Some(handle) = as_handle(handle) else {
+        let Some(handle) = (unsafe { as_handle(handle) }) else {
             return MOSQ_ERR_INVAL;
         };
 
@@ -249,9 +294,15 @@ pub extern "C" fn rust_auth_core_auth_acl(
     })
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 /// Destroys the opaque core handle after waiting briefly for callbacks to drain.
-pub extern "C" fn rust_auth_core_destroy(handle: *mut rust_auth_core_handle) {
+///
+/// # Safety
+///
+/// `handle` must be null or a pointer returned by `rust_auth_core_create`.
+/// A non-null handle must be destroyed exactly once, and no other thread may use
+/// it after this call begins.
+pub unsafe extern "C" fn rust_auth_core_destroy(handle: *mut rust_auth_core_handle) {
     ffi_catch_void(|| {
         if handle.is_null() {
             return;
@@ -273,8 +324,8 @@ mod tests {
     use crate::backend::Backend;
     use libc::c_int;
     use std::ffi::CString;
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
     struct MockCounts {
@@ -377,8 +428,9 @@ mod tests {
     fn create_rejects_null_inputs() {
         let mut handle_out: *mut rust_auth_core_handle = std::ptr::null_mut();
 
+        // SAFETY: This deliberately passes null pointers to verify ABI validation.
         assert_eq!(
-            rust_auth_core_create(std::ptr::null(), &mut handle_out),
+            unsafe { rust_auth_core_create(std::ptr::null(), &mut handle_out) },
             MOSQ_ERR_INVAL
         );
         let config = rust_auth_core_config {
@@ -403,8 +455,9 @@ mod tests {
             log_callback: None,
             log_callback_userdata: std::ptr::null_mut(),
         };
+        // SAFETY: This deliberately passes a null out-pointer to verify ABI validation.
         assert_eq!(
-            rust_auth_core_create(&config, std::ptr::null_mut()),
+            unsafe { rust_auth_core_create(&config, std::ptr::null_mut()) },
             MOSQ_ERR_INVAL
         );
     }
@@ -422,13 +475,15 @@ mod tests {
         let config = make_http_create_config(&options, &broker_version);
         let mut handle_out: *mut rust_auth_core_handle = std::ptr::null_mut();
 
+        // SAFETY: `config` and `handle_out` point to valid storage for this call.
         assert_eq!(
-            rust_auth_core_create(&config, &mut handle_out),
+            unsafe { rust_auth_core_create(&config, &mut handle_out) },
             MOSQ_ERR_SUCCESS
         );
         assert!(!handle_out.is_null());
 
-        rust_auth_core_destroy(handle_out);
+        // SAFETY: `handle_out` was returned by create above and is destroyed once.
+        unsafe { rust_auth_core_destroy(handle_out) };
     }
 
     #[test]
@@ -447,16 +502,19 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
+        // SAFETY: This deliberately passes a null request to verify ABI validation.
         assert_eq!(
-            rust_auth_core_auth_user(handle, std::ptr::null(), &mut result),
+            unsafe { rust_auth_core_auth_user(handle, std::ptr::null(), &mut result) },
             MOSQ_ERR_INVAL
         );
+        // SAFETY: This deliberately passes a null result pointer to verify ABI validation.
         assert_eq!(
-            rust_auth_core_auth_user(handle, &request, std::ptr::null_mut()),
+            unsafe { rust_auth_core_auth_user(handle, &request, std::ptr::null_mut()) },
             MOSQ_ERR_INVAL
         );
 
-        rust_auth_core_destroy(handle);
+        // SAFETY: `handle` was allocated by the test helper and is destroyed once.
+        unsafe { rust_auth_core_destroy(handle) };
     }
 
     #[test]
@@ -475,14 +533,16 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
+        // SAFETY: `handle`, `request`, and `result` are valid for this call.
         assert_eq!(
-            rust_auth_core_auth_user(handle, &request, &mut result),
+            unsafe { rust_auth_core_auth_user(handle, &request, &mut result) },
             MOSQ_ERR_SUCCESS
         );
         assert_eq!(result, rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED);
         assert_eq!(counts.auth_user.load(Ordering::SeqCst), 1);
 
-        rust_auth_core_destroy(handle);
+        // SAFETY: `handle` was allocated by the test helper and is destroyed once.
+        unsafe { rust_auth_core_destroy(handle) };
         assert_eq!(counts.cleanup.load(Ordering::SeqCst), 1);
     }
 
@@ -503,16 +563,19 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
+        // SAFETY: This deliberately passes a null request to verify ABI validation.
         assert_eq!(
-            rust_auth_core_auth_acl(handle, std::ptr::null(), &mut result),
+            unsafe { rust_auth_core_auth_acl(handle, std::ptr::null(), &mut result) },
             MOSQ_ERR_INVAL
         );
+        // SAFETY: This deliberately passes a null result pointer to verify ABI validation.
         assert_eq!(
-            rust_auth_core_auth_acl(handle, &request, std::ptr::null_mut()),
+            unsafe { rust_auth_core_auth_acl(handle, &request, std::ptr::null_mut()) },
             MOSQ_ERR_INVAL
         );
 
-        rust_auth_core_destroy(handle);
+        // SAFETY: `handle` was allocated by the test helper and is destroyed once.
+        unsafe { rust_auth_core_destroy(handle) };
     }
 
     #[test]
@@ -532,8 +595,9 @@ mod tests {
         };
         let mut result = rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
 
+        // SAFETY: `handle`, `request`, and `result` are valid for this call.
         assert_eq!(
-            rust_auth_core_auth_acl(handle, &request, &mut result),
+            unsafe { rust_auth_core_auth_acl(handle, &request, &mut result) },
             MOSQ_ERR_SUCCESS
         );
         assert_eq!(
@@ -542,7 +606,8 @@ mod tests {
         );
         assert_eq!(counts.auth_acl.load(Ordering::SeqCst), 1);
 
-        rust_auth_core_destroy(handle);
+        // SAFETY: `handle` was allocated by the test helper and is destroyed once.
+        unsafe { rust_auth_core_destroy(handle) };
         assert_eq!(counts.cleanup.load(Ordering::SeqCst), 1);
     }
 }

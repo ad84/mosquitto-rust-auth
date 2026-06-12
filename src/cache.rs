@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use moka::policy::Expiry;
 use moka::sync::Cache;
-use rand::Rng;
+use rand::RngExt;
 
 use crate::config::RustAuthConfig;
 use crate::ffi;
@@ -68,8 +68,8 @@ impl ExpiryPolicy {
             return Duration::from_secs(self.ttl_seconds as u64);
         }
 
-        let mut rng = rand::thread_rng();
-        let offset = rng.gen_range(-self.jitter_seconds..=self.jitter_seconds);
+        let mut rng = rand::rng();
+        let offset = rng.random_range(-self.jitter_seconds..=self.jitter_seconds);
         let adjusted_seconds = (self.ttl_seconds + offset).max(0);
         Duration::from_secs(adjusted_seconds as u64)
     }

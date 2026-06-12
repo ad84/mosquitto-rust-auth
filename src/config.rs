@@ -229,11 +229,7 @@ fn sanitize_non_negative(value: i32, default_value: i32) -> i32 {
 }
 
 fn non_empty(value: String) -> Option<String> {
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+    if value.is_empty() { None } else { Some(value) }
 }
 
 #[cfg(test)]
@@ -259,7 +255,7 @@ mod tests {
         (strings, options)
     }
 
-    fn make_core_config<'a>(options: &'a [ffi::mosquitto_opt]) -> ffi::rust_auth_core_config {
+    fn make_core_config(options: &[ffi::mosquitto_opt]) -> ffi::rust_auth_core_config {
         ffi::rust_auth_core_config {
             plugin_name: std::ptr::null(),
             plugin_api_version: 1,

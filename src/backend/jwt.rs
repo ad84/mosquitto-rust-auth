@@ -22,21 +22,20 @@
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
-    build_agent, execute_request, HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode,
-    ResponseMode, TransportDebugLogger,
+    HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode, ResponseMode,
+    TransportDebugLogger, build_agent, execute_request,
 };
 use std::sync::Arc;
 
 // Swappable executor hook used by unit tests to observe outbound requests.
-type RequestExecutor =
-    fn(
-        &ureq::Agent,
-        &HttpEndpoint,
-        &HttpRequestParams,
-        Option<&str>,
-        &str,
-        &dyn TransportDebugLogger,
-    ) -> ffi::rust_auth_auth_result;
+type RequestExecutor = fn(
+    &ureq::Agent,
+    &HttpEndpoint,
+    &HttpRequestParams,
+    Option<&str>,
+    &str,
+    &dyn TransportDebugLogger,
+) -> ffi::rust_auth_auth_result;
 
 // JWT mode reuses the HTTP transport layer but treats the incoming username as a
 // bearer token and sends empty bodies for auth-user / superuser probes.
@@ -159,7 +158,12 @@ impl super::Backend for JwtBackend {
         // In JWT mode the broker passes the bearer token through the username field.
         let token = ffi::c_string_or_empty(request.username);
         let params = HttpRequestParams::new();
-        self.execute(&self.user_endpoint, &params, Some(token.as_str()), "auth-user")
+        self.execute(
+            &self.user_endpoint,
+            &params,
+            Some(token.as_str()),
+            "auth-user",
+        )
     }
 
     fn auth_acl(&self, request: &ffi::rust_auth_auth_acl_request) -> ffi::rust_auth_auth_result {
@@ -194,7 +198,12 @@ impl super::Backend for JwtBackend {
         params.push("topic", ffi::c_string_or_empty(request.topic));
         params.push("acc", request.access.to_string());
 
-        self.execute(&self.acl_endpoint, &params, Some(token.as_str()), "auth-acl")
+        self.execute(
+            &self.acl_endpoint,
+            &params,
+            Some(token.as_str()),
+            "auth-acl",
+        )
     }
 }
 

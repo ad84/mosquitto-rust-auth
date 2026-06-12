@@ -214,7 +214,10 @@ mod tests {
         assert_eq!(c_string_or_empty(std::ptr::null()), "");
         assert_eq!(c_bytes_or_empty(std::ptr::null()), b"");
 
-        assert_eq!(c_string_lossy_or_empty(invalid_utf8.as_ptr()), "secret\u{fffd}");
+        assert_eq!(
+            c_string_lossy_or_empty(invalid_utf8.as_ptr()),
+            "secret\u{fffd}"
+        );
         assert_eq!(c_string_or_empty(invalid_utf8.as_ptr()), "secret\u{fffd}");
         assert_eq!(c_bytes_or_empty(invalid_utf8.as_ptr()), b"secret\xff");
     }

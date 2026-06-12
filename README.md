@@ -152,7 +152,7 @@ Boolean options treat `true`, `1`, and `yes` as enabled. Any other value is trea
 | `acl_jitter_seconds` | no | Optional ACL TTL jitter in seconds. Default `0`. Must be non-negative and is clamped so it never exceeds `acl_cache_seconds`. |
 | `cache_refresh` | no | Refreshes cache expiry on hit. Default `false`. |
 | `cache_reset` | no | Parsed for cache parity. The runtime already starts with an empty in-memory cache when the handle is created, so enabling this does not currently change persisted state across process start. Default `false`. |
-| `cache_sweep_minutes` | no | Accepted for compatibility. The current Moka-backed in-memory cache does not use this value for expiration behavior. |
+| `cache_sweep_minutes` | no | Accepted for compatibility and validated in range `5`–`120`; invalid values fail plugin init. The current Moka-backed in-memory cache does not use this value for expiration behavior. |
 
 Cache semantics:
 
@@ -230,4 +230,4 @@ JWT backend notes:
 - The runtime currently accepts both `jwt` and `jwt_remote` in `backends`, but the shipped example uses `jwt`.
 
 Shipped example: `docker-tests/conf.d/jwt.conf`.
-# mosquitto-rust-auth
+

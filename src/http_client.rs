@@ -27,13 +27,14 @@
 //! allocation, no reference counting), just like integers.
 
 use std::io::{self, Read};
-use std::sync::Arc;
 use std::time::Duration;
 
 use form_urlencoded::Serializer;
-use serde::ser::SerializeMap;
 use serde::Serialize;
+use serde::ser::SerializeMap;
 use serde_json::Value;
+use ureq::http::Response;
+use ureq::tls::TlsConfig;
 
 use crate::ffi;
 
@@ -43,6 +44,8 @@ const HTTP_MAX_IDLE_CONNECTIONS: usize = 128;
 const HTTP_MAX_IDLE_CONNECTIONS_PER_HOST: usize = 32;
 const DEBUG_BODY_PREVIEW_CHARS: usize = 240;
 const DEBUG_TOKEN_PREFIX_CHARS: usize = 12;
+
+type UreqResponse = Response<ureq::Body>;
 
 // Tiny transport-facing logger interface used by HTTP/JWT backends.
 // Implementations can reuse the core broker sink while keeping this module
@@ -136,19 +139,19 @@ impl HttpClientConfig {
 pub fn build_agent(config: &HttpClientConfig) -> ureq::Agent {
     // Keep timeout behavior centralized here so both HTTP and JWT backends share
     // identical transport limits.
-    let builder = ureq::AgentBuilder::new()
-        .timeout(config.timeout)
+    let mut builder = ureq::Agent::config_builder()
+        .timeout_global(Some(config.timeout))
         .max_idle_connections(HTTP_MAX_IDLE_CONNECTIONS)
-        .max_idle_connections_per_host(HTTP_MAX_IDLE_CONNECTIONS_PER_HOST);
+        .max_idle_connections_per_host(HTTP_MAX_IDLE_CONNECTIONS_PER_HOST)
+        .http_status_as_error(false);
 
-    if config.verify_peer {
-        return builder.build();
+    if !config.verify_peer {
+        // `verify_peer = false` is intentionally dangerous and should only be
+        // used for local test setups with self-signed certificates.
+        builder = builder.tls_config(TlsConfig::builder().disable_verification(true).build());
     }
 
-    // `verify_peer = false` is intentionally dangerous and should only be used
-    // for local test setups with self-signed certificates.
-    let tls_config = build_insecure_tls_config();
-    builder.tls_config(Arc::new(tls_config)).build()
+    ureq::Agent::new_with_config(builder.build())
 }
 
 /// Executes one backend request and maps transport outcomes into auth results.
@@ -162,15 +165,13 @@ pub fn execute_request(
 ) -> ffi::rust_auth_auth_result {
     let debug_enabled = logger.is_debug_enabled();
 
-    if let Some(token) = bearer_token {
-        if !is_safe_header_value(token) {
-            debug_lazy(logger, || {
-                format!(
-                    "op={operation} phase=request result=error detail=unsafe-authorization-header"
-                )
-            });
-            return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
-        }
+    if let Some(token) = bearer_token
+        && !is_safe_header_value(token)
+    {
+        debug_lazy(logger, || {
+            format!("op={operation} phase=request result=error detail=unsafe-authorization-header")
+        });
+        return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
     }
 
     // The backends intentionally reject form-encoded GET-style requests because
@@ -191,8 +192,8 @@ pub fn execute_request(
             if endpoint.method != "POST" && endpoint.method != "PUT" {
                 debug_lazy(logger, || {
                     format!(
-                        "op={operation} phase=request result=error detail=form-mode-requires-post-or-put method={}"
-                        , endpoint.method
+                        "op={operation} phase=request result=error detail=form-mode-requires-post-or-put method={}",
+                        endpoint.method
                     )
                 });
                 return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
@@ -208,8 +209,8 @@ pub fn execute_request(
             .unwrap_or_else(|| "none".to_string());
         debug_lazy(logger, || {
             format!(
-                "op={operation} phase=request method={} url={} params_mode={} response_mode={} auth={}"
-                , endpoint.method,
+                "op={operation} phase=request method={} url={} params_mode={} response_mode={} auth={}",
+                endpoint.method,
                 escape_log_value(&url),
                 params_mode_name(endpoint.params_mode),
                 response_mode_name(endpoint.response_mode),
@@ -224,45 +225,86 @@ pub fn execute_request(
         );
         debug_lazy(logger, || {
             format!(
-                "op={operation} phase=request payload={}"
-                , truncate_log_value(&ordered_preview, DEBUG_BODY_PREVIEW_CHARS)
+                "op={operation} phase=request payload={}",
+                truncate_log_value(&ordered_preview, DEBUG_BODY_PREVIEW_CHARS)
             )
         });
     }
 
     let started = std::time::Instant::now();
 
-    let mut request = agent.request(&endpoint.method, &build_url(endpoint));
+    let url = build_url(endpoint);
+    let mut request = match endpoint.method.as_str() {
+        "GET" => agent.get(&url).force_send_body(),
+        "POST" => agent.post(&url),
+        "PUT" => agent.put(&url),
+        _ => {
+            debug_lazy(logger, || {
+                format!(
+                    "op={operation} phase=request result=error detail=unsupported-method method={}",
+                    endpoint.method
+                )
+            });
+            return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
+        }
+    };
+
     match endpoint.params_mode {
         ParamsMode::Json => {
-            request = request.set("Content-Type", "application/json");
+            request = request.header("Content-Type", "application/json");
         }
         ParamsMode::Form => {
-            request = request.set("Content-Type", "application/x-www-form-urlencoded");
+            request = request.header("Content-Type", "application/x-www-form-urlencoded");
         }
     }
 
     if let Some(user_agent) = endpoint.user_agent.as_deref() {
-        request = request.set("User-Agent", user_agent);
+        request = request.header("User-Agent", user_agent);
     }
 
     if let Some(token) = bearer_token {
-        request = request.set("Authorization", &format!("Bearer {token}"));
+        request = request.header("Authorization", format!("Bearer {token}"));
     }
 
     // Transport errors map to plugin errors so Mosquitto can distinguish backend
     // failures from explicit authorization rejections.
-    let response = request.send_string(&body);
+    let response = request.send(body.as_str());
     match response {
         Ok(resp) => {
-            let status = resp.status();
+            let status = resp.status().as_u16();
+            if !(200..300).contains(&status) {
+                let result = if status >= 500 {
+                    ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
+                } else {
+                    ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED
+                };
+
+                if debug_enabled {
+                    let error_preview = drain_error_body_preview(resp);
+                    let elapsed_ms = started.elapsed().as_millis();
+                    debug_lazy(logger, || {
+                        format!(
+                            "op={operation} phase=error status={} result={} latency_ms={} detail={}",
+                            status,
+                            auth_result_name(result),
+                            elapsed_ms,
+                            truncate_log_value(&error_preview, DEBUG_BODY_PREVIEW_CHARS)
+                        )
+                    });
+                } else {
+                    drain_error_body(resp);
+                }
+
+                return result;
+            }
+
             let parse = parse_success_response(resp, endpoint.response_mode);
             if debug_enabled {
                 let elapsed_ms = started.elapsed().as_millis();
                 debug_lazy(logger, || {
                     let mut line = format!(
-                        "op={operation} phase=response status={} result={} latency_ms={}"
-                        , status,
+                        "op={operation} phase=response status={} result={} latency_ms={}",
+                        status,
                         auth_result_name(parse.result),
                         elapsed_ms
                     );
@@ -275,41 +317,19 @@ pub fn execute_request(
             }
             parse.result
         }
-        Err(ureq::Error::Status(status, resp)) => {
-            let result = if status >= 500 {
-                ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR
-            } else {
-                ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED
-            };
-
-            if debug_enabled {
-                let error_preview = drain_error_body_preview(resp);
-                let elapsed_ms = started.elapsed().as_millis();
-                debug_lazy(logger, || {
-                    format!(
-                        "op={operation} phase=error status={} result={} latency_ms={} detail={}"
-                        , status,
-                        auth_result_name(result),
-                        elapsed_ms,
-                        truncate_log_value(&error_preview, DEBUG_BODY_PREVIEW_CHARS)
-                    )
-                });
-            } else {
-                drain_error_body(resp);
-            }
-
-            result
-        }
-        Err(ureq::Error::Transport(error)) => {
+        Err(error) => {
             let result = ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_ERROR;
             if debug_enabled {
                 let elapsed_ms = started.elapsed().as_millis();
                 debug_lazy(logger, || {
                     format!(
-                        "op={operation} phase=error result={} latency_ms={} detail={}"
-                        , auth_result_name(result),
+                        "op={operation} phase=error result={} latency_ms={} detail={}",
+                        auth_result_name(result),
                         elapsed_ms,
-                        truncate_log_value(&escape_log_value(&error.to_string()), DEBUG_BODY_PREVIEW_CHARS)
+                        truncate_log_value(
+                            &escape_log_value(&error.to_string()),
+                            DEBUG_BODY_PREVIEW_CHARS
+                        )
                     )
                 });
             }
@@ -484,14 +504,16 @@ fn build_ordered_payload_preview(
     }
 }
 
-fn drain_error_body(response: ureq::Response) {
-    let mut reader = response.into_reader().take(MAX_ERROR_RESPONSE_DRAIN_BYTES);
+fn drain_error_body(response: UreqResponse) {
+    let mut body = response.into_body();
+    let mut reader = body.as_reader().take(MAX_ERROR_RESPONSE_DRAIN_BYTES);
     let _ = io::copy(&mut reader, &mut io::sink());
 }
 
-fn drain_error_body_preview(response: ureq::Response) -> String {
-    let mut reader = response
-        .into_reader()
+fn drain_error_body_preview(response: UreqResponse) -> String {
+    let mut body = response.into_body();
+    let mut reader = body
+        .as_reader()
         .take(MAX_ERROR_RESPONSE_DRAIN_BYTES.saturating_add(1));
     let mut bytes = Vec::new();
     if reader.read_to_end(&mut bytes).is_err() {
@@ -510,9 +532,10 @@ fn drain_error_body_preview(response: ureq::Response) -> String {
     text
 }
 
-fn read_limited_text_body(response: ureq::Response) -> Option<String> {
-    let mut reader = response
-        .into_reader()
+fn read_limited_text_body(response: UreqResponse) -> Option<String> {
+    let mut body = response.into_body();
+    let mut reader = body
+        .as_reader()
         .take((MAX_SUCCESS_RESPONSE_BODY_BYTES as u64) + 1);
     let mut bytes = Vec::new();
 
@@ -527,56 +550,6 @@ fn read_limited_text_body(response: ureq::Response) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-#[derive(Debug)]
-struct InsecureNoVerifier;
-
-impl ureq::rustls::client::danger::ServerCertVerifier for InsecureNoVerifier {
-    fn verify_server_cert(
-        &self,
-        _end_entity: &ureq::rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[ureq::rustls::pki_types::CertificateDer<'_>],
-        _server_name: &ureq::rustls::pki_types::ServerName<'_>,
-        _ocsp_response: &[u8],
-        _now: ureq::rustls::pki_types::UnixTime,
-    ) -> Result<ureq::rustls::client::danger::ServerCertVerified, ureq::rustls::Error> {
-        Ok(ureq::rustls::client::danger::ServerCertVerified::assertion())
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        _message: &[u8],
-        _cert: &ureq::rustls::pki_types::CertificateDer<'_>,
-        _dss: &ureq::rustls::DigitallySignedStruct,
-    ) -> Result<ureq::rustls::client::danger::HandshakeSignatureValid, ureq::rustls::Error> {
-        Ok(ureq::rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        _message: &[u8],
-        _cert: &ureq::rustls::pki_types::CertificateDer<'_>,
-        _dss: &ureq::rustls::DigitallySignedStruct,
-    ) -> Result<ureq::rustls::client::danger::HandshakeSignatureValid, ureq::rustls::Error> {
-        Ok(ureq::rustls::client::danger::HandshakeSignatureValid::assertion())
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<ureq::rustls::SignatureScheme> {
-        ureq::rustls::crypto::ring::default_provider()
-            .signature_verification_algorithms
-            .supported_schemes()
-    }
-}
-
-fn build_insecure_tls_config() -> ureq::rustls::ClientConfig {
-    let provider = ureq::rustls::crypto::ring::default_provider();
-    ureq::rustls::ClientConfig::builder_with_provider(provider.into())
-        .with_protocol_versions(&[&ureq::rustls::version::TLS12, &ureq::rustls::version::TLS13])
-        .expect("provider supports TLS 1.2 and TLS 1.3")
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(InsecureNoVerifier))
-        .with_no_client_auth()
-}
-
 #[cfg(test)]
 fn percent_encode(value: &str) -> String {
     let mut serializer = Serializer::new(String::new());
@@ -589,7 +562,7 @@ struct ParseSuccessOutcome {
     detail: Option<&'static str>,
 }
 
-fn parse_success_response(response: ureq::Response, mode: ResponseMode) -> ParseSuccessOutcome {
+fn parse_success_response(response: UreqResponse, mode: ResponseMode) -> ParseSuccessOutcome {
     match mode {
         // Status mode treats any 2xx response as authorization success.
         ResponseMode::Status => ParseSuccessOutcome {

@@ -28,8 +28,8 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 
-use argon2::password_hash::{PasswordHash, PasswordVerifier};
 use argon2::Argon2;
+use argon2::password_hash::{PasswordHash, PasswordVerifier};
 use libc::c_int;
 
 use crate::config::RustAuthConfig;
@@ -383,10 +383,10 @@ impl super::Backend for FilesBackend {
 
 fn parse_hasher(hasher_name: Option<&str>, check_users: bool) -> Result<HasherKind, c_int> {
     // pbkdf2 exists in some historic configs but is not implemented here.
-    if let Some(hasher_name) = hasher_name {
-        if hasher_name.eq_ignore_ascii_case("pbkdf2") {
-            return Err(ffi::MOSQ_ERR_INVAL);
-        }
+    if let Some(hasher_name) = hasher_name
+        && hasher_name.eq_ignore_ascii_case("pbkdf2")
+    {
+        return Err(ffi::MOSQ_ERR_INVAL);
     }
 
     match hasher_name {
@@ -583,6 +583,31 @@ mod tests {
             false
         ));
         assert!(!pattern_substitution_is_unsafe("clients/%u", false, true));
+    }
+
+    #[test]
+    fn bcrypt_hasher_verifies_legacy_2a_and_2b_hashes() {
+        let backend = FilesBackend {
+            users: HashMap::new(),
+            acl_records: Vec::new(),
+            check_users: true,
+            check_acls: false,
+            static_files_only: false,
+            hasher_kind: HasherKind::Bcrypt,
+        };
+
+        assert!(backend.compare_password(
+            "test_password",
+            "$2a$10$7jgeNNYTrTGqCT6Y7ifozOyM1N7CAku26Ez4Kx8nseRna/U9bBb1a"
+        ));
+        assert!(backend.compare_password(
+            "correctbatteryhorsestapler",
+            "$2b$04$EGdrhbKUv8Oc9vGiXX0HQOxSg445d458Muh7DAHskb6QbtCvdxcie"
+        ));
+        assert!(!backend.compare_password(
+            "wrong_password",
+            "$2a$10$7jgeNNYTrTGqCT6Y7ifozOyM1N7CAku26Ez4Kx8nseRna/U9bBb1a"
+        ));
     }
 
     #[test]

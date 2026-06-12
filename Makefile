@@ -30,7 +30,23 @@ test:
 
 .PHONY: audit
 audit:
+	cargo fmt --check
+	cargo clippy --all-targets -- -D warnings
+	cargo test
 	bash $(AUDIT_SCRIPT)
+
+.PHONY: audit-deps
+audit-deps:
+	@if cargo audit --version >/dev/null 2>&1; then \
+		cargo audit; \
+	else \
+		echo "optional: install cargo-audit with: cargo install --locked cargo-audit"; \
+	fi
+	@if cargo outdated --version >/dev/null 2>&1; then \
+		cargo outdated; \
+	else \
+		echo "optional: install cargo-outdated with: cargo install --locked cargo-outdated"; \
+	fi
 
 .PHONY: docker-broker
 docker-broker:
