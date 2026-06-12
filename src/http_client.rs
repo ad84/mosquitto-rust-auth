@@ -202,8 +202,9 @@ pub fn execute_request(
         }
     };
 
+    let url = build_url(endpoint);
+
     if debug_enabled {
-        let url = build_url(endpoint);
         let auth_summary = bearer_token
             .map(redact_bearer_token)
             .unwrap_or_else(|| "none".to_string());
@@ -233,7 +234,6 @@ pub fn execute_request(
 
     let started = std::time::Instant::now();
 
-    let url = build_url(endpoint);
     let mut request = match endpoint.method.as_str() {
         "GET" => agent.get(&url).force_send_body(),
         "POST" => agent.post(&url),
@@ -485,6 +485,76 @@ fn redact_bearer_token(token: &str) -> String {
         escape_log_value(&prefix),
         total_len
     )
+}
+/// Shared option helpers used by HTTP and JWT backends.
+pub(crate) fn parse_response_mode(mode: Option<&str>) -> ResponseMode {
+    // Unrecognized values fall back to status-code mode for compatibility.
+    match mode {
+        Some("json") => ResponseMode::Json,
+        Some("text") => ResponseMode::Text,
+        _ => ResponseMode::Status,
+    }
+}
+
+pub(crate) fn parse_params_mode(mode: Option<&str>) -> ParamsMode {
+    // JSON remains the default because it is the least ambiguous transport format.
+    match mode {
+        Some("form") => ParamsMode::Form,
+        _ => ParamsMode::Json,
+    }
+}
+
+pub(crate) fn parse_method(method: Option<&str>) -> String {
+    // Restrict methods to the known legacy set instead of forwarding arbitrary verbs.
+    match method {
+        Some("GET") => "GET".to_string(),
+        Some("PUT") => "PUT".to_string(),
+        Some("POST") => "POST".to_string(),
+        _ => "POST".to_string(),
+    }
+}
+
+pub(crate) fn parse_user_agent(
+    override_value: Option<&str>,
+    broker_version: Option<&str>,
+) -> String {
+    // The default user agent preserves the broker version when available, but any
+    // configured override is sanitized before it reaches an HTTP header.
+    let sanitized_version = sanitize_header_value(broker_version.unwrap_or_default());
+    let default_ua = if sanitized_version.is_empty() {
+        "mosquitto".to_string()
+    } else {
+        format!("mosquitto-{sanitized_version}")
+    };
+
+    match override_value {
+        Some(value) => {
+            let cleaned = sanitize_header_value(value);
+            if cleaned.is_empty() {
+                default_ua
+            } else {
+                cleaned
+            }
+        }
+        None => default_ua,
+    }
+}
+
+pub(crate) fn sanitize_header_value(value: &str) -> String {
+    // Strip control characters so caller-provided header values cannot break the request.
+    value
+        .chars()
+        .filter(|ch| {
+            let code = *ch as u32;
+            code >= 0x20 && code != 0x7f
+        })
+        .collect()
+}
+
+pub(crate) fn option_true(value: Option<&str>) -> bool {
+    value.is_some_and(|raw| {
+        raw == "1" || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("yes")
+    })
 }
 
 fn build_ordered_payload_preview(

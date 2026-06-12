@@ -159,7 +159,7 @@ impl CoreLogger {
 
         if self.log_to_broker
             && let Some(cb) = callback
-            && let Ok(c_line) = CString::new(line.clone())
+            && let Ok(c_line) = CString::new(line.as_str())
         {
             cb(Self::map_broker_log_level(level), c_line.as_ptr(), userdata);
         }
@@ -249,7 +249,6 @@ impl RustAuthCoreHandle {
 
         let auth_cache_seconds = parsed_config.auth_cache_seconds.max(0);
         let acl_cache_seconds = parsed_config.acl_cache_seconds.max(0);
-        let _cache_sweep_minutes = parsed_config.cache_sweep_minutes;
         let cache = build_cache_service(&parsed_config);
 
         Ok(Self {

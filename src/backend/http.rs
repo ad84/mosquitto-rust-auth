@@ -21,8 +21,9 @@
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
-    HttpClientConfig, HttpEndpoint, HttpRequestParams, ParamsMode, ResponseMode,
-    TransportDebugLogger, build_agent, execute_request,
+    HttpClientConfig, HttpEndpoint, HttpRequestParams, TransportDebugLogger, build_agent,
+    execute_request, option_true, parse_method, parse_params_mode, parse_response_mode,
+    parse_user_agent,
 };
 use std::sync::Arc;
 
@@ -195,78 +196,12 @@ impl super::Backend for HttpBackend {
     }
 }
 
-fn parse_response_mode(mode: Option<&str>) -> ResponseMode {
-    // Unrecognized values fall back to status-code mode for compatibility.
-    match mode {
-        Some("json") => ResponseMode::Json,
-        Some("text") => ResponseMode::Text,
-        _ => ResponseMode::Status,
-    }
-}
-
-fn parse_params_mode(mode: Option<&str>) -> ParamsMode {
-    // JSON remains the default because it is the least ambiguous transport format.
-    match mode {
-        Some("form") => ParamsMode::Form,
-        _ => ParamsMode::Json,
-    }
-}
-
-fn parse_method(method: Option<&str>) -> String {
-    // Restrict methods to the known legacy set instead of forwarding arbitrary verbs.
-    match method {
-        Some("GET") => "GET".to_string(),
-        Some("PUT") => "PUT".to_string(),
-        Some("POST") => "POST".to_string(),
-        _ => "POST".to_string(),
-    }
-}
-
-fn parse_user_agent(override_value: Option<&str>, broker_version: Option<&str>) -> String {
-    // The default user agent preserves the broker version when available, but any
-    // configured override is sanitized before it reaches an HTTP header.
-    let sanitized_version = sanitize_header_value(broker_version.unwrap_or_default());
-    let default_ua = if sanitized_version.is_empty() {
-        "mosquitto".to_string()
-    } else {
-        format!("mosquitto-{sanitized_version}")
-    };
-
-    match override_value {
-        Some(value) => {
-            let cleaned = sanitize_header_value(value);
-            if cleaned.is_empty() {
-                default_ua
-            } else {
-                cleaned
-            }
-        }
-        None => default_ua,
-    }
-}
-
-fn sanitize_header_value(value: &str) -> String {
-    // Strip control characters so caller-provided header values cannot break the request.
-    value
-        .chars()
-        .filter(|ch| {
-            let code = *ch as u32;
-            code >= 0x20 && code != 0x7f
-        })
-        .collect()
-}
-
-fn option_true(value: Option<&str>) -> bool {
-    value.is_some_and(|raw| {
-        raw == "1" || raw.eq_ignore_ascii_case("true") || raw.eq_ignore_ascii_case("yes")
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::backend::Backend;
     use crate::config::BackendKind;
+    use crate::http_client::parse_user_agent;
     use std::collections::{HashMap, VecDeque};
     use std::ffi::CString;
     use std::sync::{Mutex, OnceLock};

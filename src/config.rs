@@ -45,6 +45,7 @@ pub struct RustAuthConfig {
     pub acl_cache_seconds: i32,
     pub auth_jitter_seconds: i32,
     pub acl_jitter_seconds: i32,
+    #[allow(dead_code)]
     pub cache_sweep_minutes: i32,
     pub cache_enabled: bool,
     pub cache_refresh: bool,
