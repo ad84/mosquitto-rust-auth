@@ -1,8 +1,8 @@
 #ifndef RUST_AUTH_C_SHIM_PLUGIN_STATE_H
 #define RUST_AUTH_C_SHIM_PLUGIN_STATE_H
 
-/* Minimal C-owned plugin state. The C shim keeps just enough bookkeeping to
- * unregister the right callbacks and forward work into the Rust core.
+/* Minimal C-owned plugin state stored as Mosquitto `user_data`. It is allocated
+ * during plugin init, freed during cleanup, and kept private to the shim.
  */
 
 #include <stdbool.h>

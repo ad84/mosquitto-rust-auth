@@ -11,6 +11,7 @@ container_cli="${CONTAINER_CLI:-}"
 required_tars="
 mosquitto-rust-auth-broker-arm64.tar
 mosquitto-rust-auth-mqtt-tests-arm64.tar
+mosquitto-rust-auth-backend-fixture-arm64.tar
 "
 
 if [ -z "$container_cli" ]; then

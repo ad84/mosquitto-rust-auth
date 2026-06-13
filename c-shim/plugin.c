@@ -12,6 +12,10 @@
 #include <strings.h>
 
 #include <mosquitto.h>
+/* Mosquitto packages expose the plugin headers under different include paths
+ * across distros and versions, so prefer the nested modern path when present
+ * and fall back to the older flat header names.
+ */
 #if defined(__has_include)
 #if __has_include(<mosquitto/broker_plugin.h>)
 #include <mosquitto/broker_plugin.h>
@@ -91,6 +95,9 @@ static const char *rust_auth_callback_mode_name(bool register_basic_auth, bool r
   return "none";
 }
 
+/* The Rust core validates the configured backend list. The shim only peeks at
+ * `backends` for startup logging, using the first token as a concise summary.
+ */
 static void rust_auth_backend_name_for_log(
     const struct mosquitto_opt *options,
     int option_count,
@@ -138,6 +145,9 @@ static void rust_auth_backend_name_for_log(
   memcpy(backend_name_out, start, name_len);
   backend_name_out[name_len] = '\0';
 
+  /* `jwt_remote` remains accepted as a compatibility spelling, but startup
+   * logs use the shorter backend name users see in the current examples.
+   */
   if (strcasecmp(backend_name_out, "jwt_remote") == 0) {
     snprintf(backend_name_out, backend_name_out_len, "jwt");
   }
@@ -208,8 +218,9 @@ static int rust_auth_parse_register_tokens(
   return (basic_auth_enabled || acl_enabled) ? MOSQ_ERR_SUCCESS : MOSQ_ERR_INVAL;
 }
 
-/* Older config styles infer registration from the backend list. Newer config
- * can override that explicitly with rust_auth_register.
+/* Older config styles infer registration from the backend list and each
+ * `<backend>_register` option. The explicit `rust_auth_register` override is
+ * checked first and wins when present.
  */
 static int rust_auth_parse_register_option(
     const struct mosquitto_opt *options,
@@ -248,6 +259,10 @@ static int rust_auth_parse_register_option(
     return MOSQ_ERR_SUCCESS;
   }
 
+  /* The backend list is user configuration owned by Mosquitto. This parser uses
+   * a private copy because strtok_r mutates its input while deriving callback
+   * registration coverage for the shim.
+   */
   backends_opt = rust_auth_find_opt(options, option_count, "backends");
   if (backends_opt == NULL || backends_opt[0] == '\0') {
     *basic_auth_enabled_out = true;
@@ -473,8 +488,10 @@ static const char *rust_auth_find_opt_with_alias(
   return legacy_key == NULL ? NULL : rust_auth_find_opt(options, option_count, legacy_key);
 }
 
-/* Centralize option parsing here so plugin init can fail before the Rust core is
- * created and before any Mosquitto callbacks are registered.
+/* Centralize shim-owned/runtime option parsing here so plugin init can fail
+ * before the Rust core is created and before any Mosquitto callbacks are
+ * registered. Backend-specific validation remains in Rust, where the backend
+ * implementations live.
  */
 static int rust_auth_parse_core_config(
     const struct mosquitto_opt *options,
@@ -552,6 +569,9 @@ static int rust_auth_parse_core_config(
   if (config->cache_enabled) {
     cache_type_opt = rust_auth_find_opt_with_alias(options, option_count, "cache_type", "rust_auth_cache_type");
     if (cache_type_opt != NULL && cache_type_opt[0] != '\0' && strcasecmp(cache_type_opt, "redis") == 0) {
+      /* This build only wires the Rust in-memory cache path. Reject Redis here
+       * before the core is created so startup fails clearly.
+       */
       return MOSQ_ERR_INVAL;
     }
 
@@ -606,6 +626,9 @@ static int rust_auth_parse_core_config(
 
 static int rust_auth_map_auth_result(rust_auth_auth_result result)
 {
+  /* Auth decisions fail closed: backend rejection and backend errors both deny
+   * the username/password attempt from Mosquitto's point of view.
+   */
   switch (result) {
   case RUST_AUTH_AUTH_RESULT_GRANTED:
     return MOSQ_ERR_SUCCESS;
@@ -619,6 +642,9 @@ static int rust_auth_map_auth_result(rust_auth_auth_result result)
 
 static int rust_auth_map_acl_result(rust_auth_auth_result result)
 {
+  /* ACL decisions also fail closed, but use Mosquitto's ACL-specific denial
+   * code so broker logs and callers see the correct failure class.
+   */
   switch (result) {
   case RUST_AUTH_AUTH_RESULT_GRANTED:
     return MOSQ_ERR_SUCCESS;
@@ -649,12 +675,16 @@ static int rust_auth_basic_auth_callback(int event, void *event_data, void *user
 
   /* Rejecting here is cheaper than entering the backend and discovering that
    * shutdown has already started while Mosquitto is still dispatching work.
+   * Every successful enter below must be paired with leave before returning.
    */
   if (!rust_auth_core_enter_callback(state->core)) {
     rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_WARNING, "plugin", "basic auth callback rejected during shutdown");
     return MOSQ_ERR_AUTH;
   }
 
+  /* Mosquitto owns these strings. The core only borrows them for this call, and
+   * null values are normalized to empty strings before crossing into Rust.
+   */
   request.username = rust_auth_nullable_string(ed->username);
   request.password = rust_auth_nullable_string(ed->password);
   request.client_id = rust_auth_nullable_string(mosquitto_client_id(ed->client));
@@ -686,6 +716,9 @@ static int rust_auth_acl_callback(int event, void *event_data, void *user_data)
     return MOSQ_ERR_INVAL;
   }
 
+  /* The shutdown gate prevents new ACL work from entering Rust while cleanup is
+   * waiting for already-entered callbacks to drain.
+   */
   if (!rust_auth_core_enter_callback(state->core)) {
     rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_WARNING, "plugin", "acl callback rejected during shutdown");
     return MOSQ_ERR_ACL_DENIED;
@@ -697,6 +730,9 @@ static int rust_auth_acl_callback(int event, void *event_data, void *user_data)
     return MOSQ_ERR_ACL_DENIED;
   }
 
+  /* As with basic auth, event fields are borrowed only until this callback
+   * returns; the Rust core must copy anything it needs to retain.
+   */
   request.username = rust_auth_nullable_string(mosquitto_client_username(ed->client));
   request.client_id = rust_auth_nullable_string(mosquitto_client_id(ed->client));
   request.topic = ed->topic;
@@ -770,6 +806,9 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
   config.log_callback = rust_auth_broker_log_callback;
   config.log_callback_userdata = NULL;
 
+  /* Create the Rust core before registering callbacks so Mosquitto never sees a
+   * callback user_data pointer whose core handle is incomplete.
+   */
   rc = rust_auth_core_create(&config, &state->core);
   if (rc != MOSQ_ERR_SUCCESS) {
     free(state);
@@ -875,13 +914,17 @@ int mosquitto_plugin_cleanup(void *user_data, struct mosquitto_opt *options, int
 
   if (state != NULL) {
     /* Stop accepting new broker callbacks before unregistering and destroying
-     * the core so in-flight work sees a consistent lifecycle state.
+     * the core so in-flight work sees a consistent lifecycle state. Destroying
+     * the core performs the bounded wait for callbacks already inside Rust.
      */
     if (state->core != NULL) {
       rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", "plugin cleanup begin");
       rust_auth_core_begin_shutdown(state->core);
     }
 
+    /* Unregister before destroying the core because Mosquitto may otherwise
+     * dispatch a callback that still points at this state.
+     */
     if (state->acl_registered && state->identifier != NULL) {
       mosquitto_callback_unregister(state->identifier, MOSQ_EVT_ACL_CHECK, rust_auth_acl_callback, NULL);
       state->acl_registered = false;

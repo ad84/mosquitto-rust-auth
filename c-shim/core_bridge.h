@@ -15,6 +15,9 @@
 extern "C" {
 #endif
 
+/* Opaque Rust-owned core. C receives the pointer from rust_auth_core_create,
+ * passes it back unchanged, and releases it exactly once with destroy.
+ */
 typedef struct rust_auth_core_handle rust_auth_core_handle;
 
 typedef enum rust_auth_log_level {
@@ -35,6 +38,9 @@ typedef enum rust_auth_auth_result {
   RUST_AUTH_AUTH_RESULT_ERROR = 2
 } rust_auth_auth_result;
 
+/* This struct is borrowed by rust_auth_core_create for the duration of that
+ * call. The Rust core copies or validates anything it needs after init.
+ */
 typedef struct rust_auth_core_config {
   /* Static identity and raw option view supplied by the plugin loader. */
   const char *plugin_name;
@@ -67,6 +73,9 @@ typedef struct rust_auth_core_config {
   void *log_callback_userdata;
 } rust_auth_core_config;
 
+/* Request structs borrow Mosquitto-owned callback data for one call into Rust.
+ * The core must copy any string data it wants to retain beyond the call.
+ */
 typedef struct rust_auth_auth_user_request {
   /* Password may carry a real password or another credential such as a JWT,
    * depending on which backend is configured.
@@ -105,6 +114,10 @@ void rust_auth_core_log(
   const char *message);
 const char *rust_auth_core_version(void);
 int rust_auth_core_create(const rust_auth_core_config *config, rust_auth_core_handle **handle_out);
+
+/* Auth functions return Mosquitto-style call status codes. The logical
+ * grant/reject/error decision is written through result_out.
+ */
 int rust_auth_core_auth_user(
     rust_auth_core_handle *handle,
     const rust_auth_auth_user_request *request,

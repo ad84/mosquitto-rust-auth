@@ -1,6 +1,11 @@
 import http from "node:http";
+import https from "node:https";
+import { readFileSync } from "node:fs";
 
 const port = parsePort(process.env.MOSQUITTO_RUST_AUTH_FIXTURE_PORT, 5081);
+const tlsCertPath = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_TLS_CERT ?? "";
+const tlsKeyPath = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_TLS_KEY ?? "";
+const tlsPort = parsePort(process.env.MOSQUITTO_RUST_AUTH_FIXTURE_TLS_PORT, 5443);
 const expectedUser = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_USERNAME ?? "test_user";
 const expectedPassword = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_PASSWORD ?? "test_password";
 const expectedClientId = process.env.MOSQUITTO_RUST_AUTH_FIXTURE_CLIENT_ID ?? "test-client";
@@ -162,7 +167,7 @@ function aclAllowed(payload, expectedIdentity) {
   return payload.topic === allowedTopic && (access === publishAccess || access === subscribeAccess);
 }
 
-const server = http.createServer(async (request, response) => {
+async function handleRequest(request, response) {
   const path = routePath(request);
 
   if (path === "/health") {
@@ -233,7 +238,9 @@ const server = http.createServer(async (request, response) => {
   }
 
   json(response, 404, decision(false, "not found"));
-});
+}
+
+const server = http.createServer(handleRequest);
 
 server.on("connection", (socket) => {
   socketInfo(socket);
@@ -242,3 +249,17 @@ server.on("connection", (socket) => {
 server.listen(port, "0.0.0.0", () => {
   console.log(`mosquitto-rust-auth backend fixture listening on ${port}`);
 });
+
+if (tlsCertPath && tlsKeyPath) {
+  const tlsOptions = {
+    cert: readFileSync(tlsCertPath),
+    key: readFileSync(tlsKeyPath),
+  };
+  const httpsServer = https.createServer(tlsOptions, handleRequest);
+  httpsServer.on("connection", (socket) => {
+    socketInfo(socket);
+  });
+  httpsServer.listen(tlsPort, "0.0.0.0", () => {
+    console.log(`mosquitto-rust-auth backend fixture TLS listening on ${tlsPort}`);
+  });
+}

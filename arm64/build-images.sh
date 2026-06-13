@@ -8,6 +8,7 @@ container_cli="${CONTAINER_CLI:-}"
 
 broker_image="${MOSQUITTO_RUST_AUTH_BROKER_IMAGE:-mosquitto-rust-auth-broker-arm64:latest}"
 mqtt_tests_image="${MOSQUITTO_RUST_AUTH_MQTT_TESTS_IMAGE:-mosquitto-rust-auth-mqtt-tests-arm64:latest}"
+backend_fixture_image="${MOSQUITTO_RUST_AUTH_BACKEND_FIXTURE_IMAGE:-mosquitto-rust-auth-backend-fixture-arm64:latest}"
 
 if [ -z "$container_cli" ]; then
   if command -v podman >/dev/null 2>&1; then
@@ -57,6 +58,24 @@ else
     --platform linux/arm64 \
     -t "$mqtt_tests_image" \
     --output "type=oci,dest=$artifact_dir/mosquitto-rust-auth-mqtt-tests-arm64.tar" \
+    "$project_dir"
+fi
+
+echo "[arm64-build] building backend-fixture image with $container_cli: $backend_fixture_image"
+if [ "$container_cli" = "podman" ]; then
+  podman build \
+    --format oci \
+    --platform linux/arm64 \
+    -t "$backend_fixture_image" \
+    -f "$project_dir/docker-tests/Dockerfile.backend-fixture" \
+    "$project_dir"
+  podman save --format oci-archive -o "$artifact_dir/mosquitto-rust-auth-backend-fixture-arm64.tar" "$backend_fixture_image"
+else
+  docker buildx build \
+    -f "$project_dir/docker-tests/Dockerfile.backend-fixture" \
+    --platform linux/arm64 \
+    -t "$backend_fixture_image" \
+    --output "type=oci,dest=$artifact_dir/mosquitto-rust-auth-backend-fixture-arm64.tar" \
     "$project_dir"
 fi
 

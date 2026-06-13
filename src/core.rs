@@ -251,6 +251,17 @@ impl RustAuthCoreHandle {
         let acl_cache_seconds = parsed_config.acl_cache_seconds.max(0);
         let cache = build_cache_service(&parsed_config);
 
+        logger.log_text(
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
+            "cache",
+            "the cache_sweep_minutes option is no longer used; Moka eviction policy handles expired entry removal internally",
+        );
+        logger.log_text(
+            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
+            "cache",
+            "max 65536 entries per bucket (auth user, auth acl)",
+        );
+
         Ok(Self {
             runtime: Mutex::new(RuntimeState {
                 lifecycle: Lifecycle::Running,

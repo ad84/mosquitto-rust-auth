@@ -33,5 +33,6 @@ unsafe_attr_outside_unsafe = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 
 [profile.release]
+# Intentional safety measure for a security-sensitive auth plugin — not a performance optimization.
 overflow-checks = true
 lto = true

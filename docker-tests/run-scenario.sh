@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [ "$#" -gt 1 ]; then
-  echo "usage: $0 [all|plain|broker-mqtt-tls|broker-mtls-acl|broker-wss|http-plain|http-cache|jwt-plain|jwt-cache]" >&2
+  echo "usage: $0 [all|plain|files-cache|broker-mqtt-tls|broker-mtls-acl|broker-wss|http-plain|http-cache|http-tls|http-cache-tls|http-wss|http-cache-wss|jwt-plain|jwt-cache|jwt-tls|jwt-cache-tls|jwt-wss|jwt-cache-wss|http-backend-tls|jwt-backend-tls|backend-fault-acl-500|backend-fault-auth-500|backend-fault-malformed]" >&2
   exit 1
 fi
 
@@ -30,6 +30,10 @@ mqtt_client_cert="$cert_dir/mqtt-client.pem"
 mqtt_client_key="$cert_dir/mqtt-client-key.pem"
 mqtt_client_csr="$cert_dir/mqtt-client.csr"
 mqtt_client_ext="$cert_dir/mqtt-client.ext"
+backend_cert="$cert_dir/backend.pem"
+backend_key="$cert_dir/backend-key.pem"
+backend_csr="$cert_dir/backend.csr"
+backend_ext="$cert_dir/backend.ext"
 
 log_step() {
   printf '==> %s\n' "$*"
@@ -168,6 +172,7 @@ run_pooling_burst() {
   local broker_url="$1"
   local username="$2"
   local password="$3"
+  shift 3
 
   log_step "Generating pooling burst via $broker_url with ${pooling_client_count} clients"
   run_mqtt_test "$broker_url" \
@@ -177,7 +182,8 @@ run_pooling_burst() {
     -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD="$password" \
     -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
     -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic \
-    -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=pool-check
+    -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=pool-check \
+    "$@"
 }
 
 assert_pooling_stats() {
@@ -247,6 +253,7 @@ run_cache_replay() {
   local username="$2"
   local password="$3"
   local client_id="$4"
+  shift 4
   local attempt
 
   log_step "Replaying identical publish checks via $broker_url ${cache_replay_count} times"
@@ -257,7 +264,8 @@ run_cache_replay() {
       -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD="$password" \
       -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID="$client_id" \
       -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic \
-      -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=cache-check-"$attempt"
+      -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=cache-check-"$attempt" \
+      "$@"
   done
 }
 
@@ -391,6 +399,28 @@ EOF
     -days 1 \
     -sha256 \
     -extfile "$mqtt_client_ext" >/dev/null 2>&1
+
+  cat >"$backend_ext" <<'EOF'
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:backend,DNS:localhost
+EOF
+
+  openssl req -newkey rsa:2048 -nodes \
+    -keyout "$backend_key" \
+    -out "$backend_csr" \
+    -subj "/CN=backend" >/dev/null 2>&1
+
+  openssl x509 -req \
+    -in "$backend_csr" \
+    -CA "$ca_cert" \
+    -CAkey "$ca_key" \
+    -CAserial "$ca_serial" \
+    -out "$backend_cert" \
+    -days 1 \
+    -sha256 \
+    -extfile "$backend_ext" >/dev/null 2>&1
 
   chmod 755 "$cert_dir"
   chmod 644 "$cert_dir"/*
@@ -560,6 +590,7 @@ validate_mtls_acl_mqtt() {
 
 validate_jwt_mqtt() {
   local broker_url="$1"
+  shift
 
   log_step "Checking JWT-backed MQTT publish succeeds via $broker_url"
   run_mqtt_test "$broker_url" \
@@ -568,14 +599,16 @@ validate_jwt_mqtt() {
     -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
     -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
     -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic \
-    -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=allowed
+    -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=allowed \
+    "$@"
 
   log_step "Checking invalid JWT token is rejected via $broker_url"
   run_mqtt_test "$broker_url" \
     -e MOSQUITTO_RUST_AUTH_MQTT_SCENARIO=connect-failure \
     -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=wrong-token \
     -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
-    -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+    -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
+    "$@"
 
   log_step "Checking JWT-backed publish deny on denied/topic via $broker_url"
   run_mqtt_test "$broker_url" \
@@ -584,7 +617,8 @@ validate_jwt_mqtt() {
     -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
     -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
     -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=denied/topic \
-    -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=denied
+    -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=denied \
+    "$@"
 
   log_step "Checking JWT-backed subscribe allow on test/topic via $broker_url"
   run_mqtt_test "$broker_url" \
@@ -592,7 +626,8 @@ validate_jwt_mqtt() {
     -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
     -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
     -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
-    -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic
+    -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic \
+    "$@"
 
   log_step "Checking JWT-backed subscribe deny on denied/topic via $broker_url"
   run_mqtt_test "$broker_url" \
@@ -600,7 +635,15 @@ validate_jwt_mqtt() {
     -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
     -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
     -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
-    -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=denied/topic
+    -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=denied/topic \
+    "$@"
+}
+
+validate_secure_jwt_mqtt() {
+  local broker_url="$1"
+
+  validate_jwt_mqtt "$broker_url" \
+    -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
 }
 
 run_scenario() {
@@ -622,10 +665,31 @@ run_scenario() {
   export MOSQUITTO_RUST_AUTH_LISTENER_CONFIG="$script_dir/listeners/$listener_config"
 
   case "$name" in
-    http-plain|http-cache|jwt-plain|jwt-cache)
+    http-plain|http-cache|jwt-plain|jwt-cache|http-tls|http-cache-tls|http-wss|http-cache-wss|jwt-tls|jwt-cache-tls|jwt-wss|jwt-cache-wss|backend-fault-acl-500|backend-fault-auth-500|backend-fault-malformed|http-backend-tls|jwt-backend-tls)
       services=(backend broker)
       ;;
   esac
+
+  export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_ROUTE=""
+  export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_MODE=""
+
+  case "$name" in
+    backend-fault-acl-500)
+      export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_ROUTE=/http/acl
+      export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_MODE=500
+      ;;
+    backend-fault-auth-500)
+      export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_ROUTE=/http/user
+      export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_MODE=500
+      ;;
+    backend-fault-malformed)
+      export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_ROUTE=/http/user
+      export MOSQUITTO_RUST_AUTH_FIXTURE_FAULT_MODE=malformed-json
+      ;;
+  esac
+
+  export MOSQUITTO_RUST_AUTH_FIXTURE_TLS_CERT=/certs/backend.pem
+  export MOSQUITTO_RUST_AUTH_FIXTURE_TLS_KEY=/certs/backend-key.pem
 
   compose_up "${services[@]}"
 
@@ -635,6 +699,14 @@ run_scenario() {
         -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
         -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password
       validate_plain_mqtt mqtt://broker:1883
+      ;;
+    files-cache)
+      wait_for_broker mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_plain_mqtt mqtt://broker:1883
+      run_cache_replay mqtt://broker:1883 test_user test_password test-client
       ;;
     broker-mqtt-tls)
       wait_for_broker mqtts://broker:8883 \
@@ -712,6 +784,199 @@ run_scenario() {
       reset_fixture_stats
       assert_fixture_stats_cleared
       ;;
+    http-backend-tls)
+      wait_for_broker mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_plain_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test_user test_password
+      assert_pooling_stats http
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    jwt-backend-tls)
+      wait_for_broker mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_jwt_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test-jwt unused
+      assert_pooling_stats jwt
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    backend-fault-acl-500)
+      wait_for_broker mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      log_step "Verifying publish is denied when ACL backend returns 500"
+      run_mqtt_test mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_SCENARIO=publish-deny \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
+        -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic \
+        -e MOSQUITTO_RUST_AUTH_MQTT_MESSAGE=fault-test
+      log_step "Verifying subscribe is denied when ACL backend returns 500"
+      run_mqtt_test mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_SCENARIO=subscribe-deny \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client \
+        -e MOSQUITTO_RUST_AUTH_MQTT_TOPIC=test/topic
+      ;;
+    backend-fault-auth-500)
+      log_step "Waiting for broker to be ready (auth will fail)"
+      sleep 5
+      log_step "Verifying connection is rejected when auth backend returns 500"
+      run_mqtt_test mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_SCENARIO=connect-failure \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      ;;
+    backend-fault-malformed)
+      log_step "Waiting for broker to be ready (auth will fail with malformed JSON)"
+      sleep 5
+      log_step "Verifying connection is rejected when auth backend returns malformed JSON"
+      run_mqtt_test mqtt://broker:1883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_SCENARIO=connect-failure \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      ;;
+    http-tls)
+      wait_for_broker mqtts://broker:8883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test_user test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_pooling_stats http
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    http-cache-tls)
+      wait_for_broker mqtts://broker:8883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      run_cache_replay "$broker_url" test_user test_password test-client \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_cache_stats http
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    http-wss)
+      wait_for_broker wss://broker:8884 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test_user test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_pooling_stats http
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    http-cache-wss)
+      wait_for_broker wss://broker:8884 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      run_cache_replay "$broker_url" test_user test_password test-client \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_cache_stats http
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    jwt-tls)
+      wait_for_broker mqtts://broker:8883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_jwt_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test-jwt unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_pooling_stats jwt
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    jwt-cache-tls)
+      wait_for_broker mqtts://broker:8883 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_jwt_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      run_cache_replay "$broker_url" test-jwt unused test-client \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_cache_stats jwt
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    jwt-wss)
+      wait_for_broker wss://broker:8884 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_jwt_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      assert_fixture_unknown_routes_ignored
+      run_pooling_burst "$broker_url" test-jwt unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_pooling_stats jwt
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
+    jwt-cache-wss)
+      wait_for_broker wss://broker:8884 \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem \
+        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test-jwt \
+        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=unused \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
+      validate_secure_jwt_mqtt "$broker_url"
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      run_cache_replay "$broker_url" test-jwt unused test-client \
+        -e MOSQUITTO_RUST_AUTH_MQTT_CA_FILE=/certs/ca.pem
+      assert_cache_stats jwt
+      reset_fixture_stats
+      assert_fixture_stats_cleared
+      ;;
     *)
       echo "unknown scenario: $name" >&2
       exit 1
@@ -729,6 +994,7 @@ generate_cert_bundle
 case "$scenario_arg" in
   all)
     run_scenario plain files.conf plain.conf mqtt://broker:1883
+    run_scenario files-cache files-cache.conf plain.conf mqtt://broker:1883
     run_scenario broker-mqtt-tls files.conf tls.conf mqtts://broker:8883
     run_scenario broker-mtls-acl files-acl-only.conf mtls-acl.conf mqtts://broker:8883
     run_scenario broker-wss files.conf wss.conf wss://broker:8884
@@ -736,9 +1002,25 @@ case "$scenario_arg" in
     run_scenario http-cache http-cache.conf plain.conf mqtt://broker:1883
     run_scenario jwt-plain jwt.conf plain.conf mqtt://broker:1883
     run_scenario jwt-cache jwt-cache.conf plain.conf mqtt://broker:1883
+    run_scenario backend-fault-acl-500 http.conf plain.conf mqtt://broker:1883
+    run_scenario backend-fault-auth-500 http.conf plain.conf mqtt://broker:1883
+    run_scenario backend-fault-malformed http.conf plain.conf mqtt://broker:1883
+    run_scenario http-backend-tls http-backend-tls.conf plain.conf mqtt://broker:1883
+    run_scenario jwt-backend-tls jwt-backend-tls.conf plain.conf mqtt://broker:1883
+    run_scenario http-tls http.conf tls.conf mqtts://broker:8883
+    run_scenario http-cache-tls http-cache.conf tls.conf mqtts://broker:8883
+    run_scenario http-wss http.conf wss.conf wss://broker:8884
+    run_scenario http-cache-wss http-cache.conf wss.conf wss://broker:8884
+    run_scenario jwt-tls jwt.conf tls.conf mqtts://broker:8883
+    run_scenario jwt-cache-tls jwt-cache.conf tls.conf mqtts://broker:8883
+    run_scenario jwt-wss jwt.conf wss.conf wss://broker:8884
+    run_scenario jwt-cache-wss jwt-cache.conf wss.conf wss://broker:8884
     ;;
   plain)
     run_scenario plain files.conf plain.conf mqtt://broker:1883
+    ;;
+  files-cache)
+    run_scenario files-cache files-cache.conf plain.conf mqtt://broker:1883
     ;;
   broker-mqtt-tls)
     run_scenario broker-mqtt-tls files.conf tls.conf mqtts://broker:8883
@@ -760,6 +1042,45 @@ case "$scenario_arg" in
     ;;
   jwt-cache)
     run_scenario jwt-cache jwt-cache.conf plain.conf mqtt://broker:1883
+    ;;
+  backend-fault-acl-500)
+    run_scenario backend-fault-acl-500 http.conf plain.conf mqtt://broker:1883
+    ;;
+  backend-fault-auth-500)
+    run_scenario backend-fault-auth-500 http.conf plain.conf mqtt://broker:1883
+    ;;
+  backend-fault-malformed)
+    run_scenario backend-fault-malformed http.conf plain.conf mqtt://broker:1883
+    ;;
+  http-backend-tls)
+    run_scenario http-backend-tls http-backend-tls.conf plain.conf mqtt://broker:1883
+    ;;
+  jwt-backend-tls)
+    run_scenario jwt-backend-tls jwt-backend-tls.conf plain.conf mqtt://broker:1883
+    ;;
+  http-tls)
+    run_scenario http-tls http.conf tls.conf mqtts://broker:8883
+    ;;
+  http-cache-tls)
+    run_scenario http-cache-tls http-cache.conf tls.conf mqtts://broker:8883
+    ;;
+  http-wss)
+    run_scenario http-wss http.conf wss.conf wss://broker:8884
+    ;;
+  http-cache-wss)
+    run_scenario http-cache-wss http-cache.conf wss.conf wss://broker:8884
+    ;;
+  jwt-tls)
+    run_scenario jwt-tls jwt.conf tls.conf mqtts://broker:8883
+    ;;
+  jwt-cache-tls)
+    run_scenario jwt-cache-tls jwt-cache.conf tls.conf mqtts://broker:8883
+    ;;
+  jwt-wss)
+    run_scenario jwt-wss jwt.conf wss.conf wss://broker:8884
+    ;;
+  jwt-cache-wss)
+    run_scenario jwt-cache-wss jwt-cache.conf wss.conf wss://broker:8884
     ;;
   *)
     echo "unknown scenario: $scenario_arg" >&2
