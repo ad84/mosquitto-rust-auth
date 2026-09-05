@@ -1,23 +1,8 @@
 //! Internal cache abstraction used by the core runtime.
 //!
-//! The core depends on this synchronous interface rather than on a concrete
-//! backend so future cache backends (for example Redis) can be introduced
-//! without rewriting the callback path.
+//! The core depends on this synchronous interface so cache behavior remains
+//! isolated from the callback path.
 //!
-//! # Go / TypeScript orientation
-//!
-//! `pub(crate) trait CacheService` defines an *interface* visible only inside
-//! this crate (like Go's unexported interfaces, or TypeScript's
-//! `interface CacheService` in a non-exported module).  Any type that
-//! implements `get`, `put`, `remove`, and `clear` satisfies the trait.
-//!
-//! `Arc<dyn CacheService>` is a shared, reference-counted pointer to a
-//! heap-allocated value whose concrete type is hidden behind the trait.
-//! In Go this would be an interface value (e.g. `CacheService`) stored in a
-//! struct; in TypeScript it would be an object satisfying the interface stored
-//! as a field.  The `Arc` wrapper is needed because the cache is shared between
-//! the core and potentially multiple threads calling auth callbacks concurrently.
-
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,7 +25,6 @@ pub(crate) trait CacheService: Send + Sync {
     fn get(&self, bucket: CacheBucket, key: &str) -> Option<ffi::rust_auth_auth_result>;
     fn put(&self, bucket: CacheBucket, key: &str, result: ffi::rust_auth_auth_result);
     fn remove(&self, bucket: CacheBucket, key: &str);
-    fn clear(&self, bucket: Option<CacheBucket>);
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -166,17 +150,6 @@ impl CacheService for MokaCacheService {
     fn remove(&self, bucket: CacheBucket, key: &str) {
         self.cache_for_bucket(bucket).invalidate(key);
     }
-
-    fn clear(&self, bucket: Option<CacheBucket>) {
-        match bucket {
-            Some(CacheBucket::AuthUser) => self.auth_user.invalidate_all(),
-            Some(CacheBucket::AuthAcl) => self.auth_acl.invalidate_all(),
-            None => {
-                self.auth_user.invalidate_all();
-                self.auth_acl.invalidate_all();
-            }
-        }
-    }
 }
 
 pub(crate) fn build_cache_service(config: &RustAuthConfig) -> Arc<dyn CacheService> {
@@ -185,19 +158,13 @@ pub(crate) fn build_cache_service(config: &RustAuthConfig) -> Arc<dyn CacheServi
     let auth_jitter_seconds = config.auth_jitter_seconds.clamp(0, auth_cache_seconds);
     let acl_jitter_seconds = config.acl_jitter_seconds.clamp(0, acl_cache_seconds);
 
-    let cache = Arc::new(MokaCacheService::new(
+    Arc::new(MokaCacheService::new(
         auth_cache_seconds,
         acl_cache_seconds,
         auth_jitter_seconds,
         acl_jitter_seconds,
         config.cache_refresh,
-    ));
-
-    if config.cache_reset {
-        cache.clear(None);
-    }
-
-    cache
+    ))
 }
 
 #[cfg(test)]

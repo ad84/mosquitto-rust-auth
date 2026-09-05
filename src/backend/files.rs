@@ -4,26 +4,6 @@
 //! auth requests without further file I/O. This preserves predictable callback
 //! latency at the cost of requiring a restart to pick up on-disk changes.
 //!
-//! # Go / TypeScript orientation
-//!
-//! The file parsing uses Rust's iterator-based I/O.  `BufReader::lines()`
-//! returns an iterator (like Go's `bufio.Scanner` or TypeScript's async
-//! generator).  The `for (line_number, line) in reader.lines().enumerate()`
-//! loop is equivalent to Go's:
-//! ```go
-//! scanner := bufio.NewScanner(f)
-//! for lineNum := 0; scanner.Scan(); lineNum++ { ... }
-//! ```
-//!
-//! Pattern matching with `match` replaces Go's `switch` statements or
-//! TypeScript's `switch` / discriminated-union narrowing — but Rust's
-//! `match` is exhaustive: the compiler rejects code that doesn't handle every
-//! possible variant.
-//!
-//! `HashMap::entry(...).or_default()` is the idiomatic Rust "get or insert
-//! default" pattern.  In Go it would be `if _, ok := m[k]; !ok { m[k] = T{} }`;
-//! in TypeScript it would be `m.get(k) ?? m.set(k, defaultValue).get(k)!`.
-
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -62,55 +42,30 @@ struct FileUser {
 }
 
 // User-specific ACLs and global ACL patterns are stored separately because the
-// original file format gives them different precedence rules.
+// file format gives them different precedence rules.
 pub struct FilesBackend {
     users: HashMap<String, FileUser>,
     acl_records: Vec<AclRecord>,
     check_users: bool,
     check_acls: bool,
-    static_files_only: bool,
     hasher_kind: HasherKind,
 }
 
 impl FilesBackend {
     /// Builds the files backend and preloads any configured password and ACL files.
     pub fn new(config: &RustAuthConfig) -> Result<Self, c_int> {
-        // These legacy hasher tuning options are intentionally unsupported in the
-        // Rust port, so reject them during startup instead of ignoring them.
-        if config.option("files_hasher_algorithm").is_some()
-            || config.option("files_hasher_salt_encoding").is_some()
-            || config.option("hasher_algorithm").is_some()
-            || config.option("hasher_salt_encoding").is_some()
-        {
-            return Err(ffi::MOSQ_ERR_INVAL);
-        }
-
         let password_path = config.option("files_password_path").unwrap_or_default();
         let acl_path = config.option("files_acl_path").unwrap_or_default();
         let check_users = !password_path.is_empty();
         let check_acls = !acl_path.is_empty();
 
-        let static_files_only = config
-            .option("backends")
-            .map(split_csv)
-            .map(|parts| parts.len() <= 1)
-            .unwrap_or(true);
-
         let hasher_kind = parse_hasher(config.option("files_hasher"), check_users)?;
-
-        if let Some(register_mode) = config.option("files_register") {
-            let register_parts = split_csv(register_mode);
-            if register_parts.iter().any(|part| part == "user") && !check_users {
-                return Err(ffi::MOSQ_ERR_INVAL);
-            }
-        }
 
         let mut backend = Self {
             users: HashMap::new(),
             acl_records: Vec::new(),
             check_users,
             check_acls,
-            static_files_only,
             hasher_kind,
         };
 
@@ -309,14 +264,9 @@ impl super::Backend for FilesBackend {
         let topic = ffi::c_string_or_empty(request.topic);
         let request_access = request.access;
 
-        // If no ACL file was configured, the files backend behaves like the C
-        // plugin: grant when it is the only backend, otherwise defer via reject.
+        // If no ACL file was configured, this backend does not restrict ACLs.
         if !self.check_acls {
-            return if self.static_files_only {
-                ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED
-            } else {
-                ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_REJECTED
-            };
+            return ffi::rust_auth_auth_result::RUST_AUTH_AUTH_RESULT_GRANTED;
         }
 
         // Substituting wildcard-bearing usernames or client IDs into `pattern`
@@ -396,16 +346,6 @@ fn parse_hasher(hasher_name: Option<&str>, check_users: bool) -> Result<HasherKi
         None if check_users => Err(ffi::MOSQ_ERR_INVAL),
         None => Ok(HasherKind::Bcrypt),
     }
-}
-
-fn split_csv(value: &str) -> Vec<String> {
-    // Split comma-separated option values while tolerating incidental whitespace.
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(ToOwned::to_owned)
-        .collect()
 }
 
 fn split_fields(line: &str) -> Vec<&str> {
@@ -586,13 +526,12 @@ mod tests {
     }
 
     #[test]
-    fn bcrypt_hasher_verifies_legacy_2a_and_2b_hashes() {
+    fn bcrypt_hasher_verifies_2a_and_2b_hashes() {
         let backend = FilesBackend {
             users: HashMap::new(),
             acl_records: Vec::new(),
             check_users: true,
             check_acls: false,
-            static_files_only: false,
             hasher_kind: HasherKind::Bcrypt,
         };
 
@@ -620,7 +559,6 @@ mod tests {
             }],
             check_users: false,
             check_acls: true,
-            static_files_only: false,
             hasher_kind: HasherKind::Bcrypt,
         };
         let username = CString::new("bad+#").expect("cstring");

@@ -62,7 +62,6 @@ typedef struct rust_auth_core_config {
   /* Global runtime toggles. */
   bool cache_enabled;
   bool cache_refresh;
-  bool cache_reset;
 
   /* Logging policy for the Rust core. */
   rust_auth_log_level log_level;

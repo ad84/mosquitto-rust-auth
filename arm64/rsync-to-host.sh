@@ -6,7 +6,7 @@ project_dir="$(CDPATH= cd -- "$script_dir/.." && pwd)"
 artifact_dir="${ARTIFACT_DIR:-$script_dir/artifacts}"
 
 ssh_target="${PI_SSH_TARGET:-}"
-remote_base="${PI_REMOTE_BASE:-~/not-go-auth-arm64}"
+remote_base="${PI_REMOTE_BASE:-~/mosquitto-rust-auth-arm64}"
 ssh_port="${PI_SSH_PORT:-22}"
 ssh_key="${PI_SSH_KEY:-}"
 

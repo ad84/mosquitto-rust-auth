@@ -1,23 +1,8 @@
 //! HTTP username/password backend.
 //!
-//! This backend maps broker auth requests into the legacy HTTP plugin contract
+//! This backend maps broker auth requests into the HTTP backend contract
 //! and delegates request encoding and response parsing to `http_client`.
 //!
-//! # Go / TypeScript orientation
-//!
-//! `type RequestExecutor = fn(...)` is a *function pointer type alias*.  In Go
-//! the equivalent is `type RequestExecutor func(...)`.  In TypeScript it would
-//! be `type RequestExecutor = (...args: ...) => result`.  The field
-//! `request_executor: RequestExecutor` on `HttpBackend` allows unit tests to
-//! swap in a recording stub at construction time without touching the
-//! production code path — the same pattern as dependency injection via a
-//! function argument in Go or a mock function in Jest.
-//!
-//! `Arc<dyn TransportDebugLogger>` is a shared reference-counted pointer to a
-//! logger interface.  In Go you'd hold an `io.Writer` or custom `Logger`
-//! interface; in TypeScript you'd pass a `Logger` interface.  `Arc` is needed
-//! because `CoreLogger` is also held by the core, so ownership is shared.
-
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{
@@ -51,18 +36,9 @@ pub struct HttpBackend {
 impl HttpBackend {
     /// Builds the HTTP backend from normalized broker options.
     pub fn new(config: &RustAuthConfig, transport_logger: Arc<dyn TransportDebugLogger>) -> Self {
-        // Keep compatibility with the older `http_timeout` seconds option while
-        // falling back to the shared millisecond timeout from the core config.
         let verify_peer = option_true(config.option("http_verify_peer"));
         let with_tls = option_true(config.option("http_with_tls"));
-        let fallback_timeout_seconds = (config.http_timeout_ms / 1000).clamp(1, 60);
-
-        let timeout_seconds = config
-            .option("http_timeout")
-            .and_then(|value| value.parse::<i32>().ok())
-            .filter(|value| *value > 0 && *value <= 600)
-            .unwrap_or(fallback_timeout_seconds);
-        let client_cfg = HttpClientConfig::from_timeout_ms(timeout_seconds * 1000, verify_peer);
+        let client_cfg = HttpClientConfig::from_timeout_ms(config.http_timeout_ms, verify_peer);
 
         let response_mode = parse_response_mode(config.option("http_response_mode"));
         let params_mode = parse_params_mode(config.option("http_params_mode"));
@@ -291,7 +267,6 @@ mod tests {
             acl_jitter_seconds: 0,
             cache_enabled: false,
             cache_refresh: false,
-            cache_reset: false,
             log_level: ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
             log_to_broker: false,
             log_to_stderr: false,

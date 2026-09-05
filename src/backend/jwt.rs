@@ -3,21 +3,10 @@
 //! JWT mode reuses the HTTP transport machinery, but it treats the broker's
 //! username field as a bearer token and typically sends empty request bodies.
 //!
-//! # Go / TypeScript orientation
-//!
 //! In this backend the MQTT client's `username` field carries a JWT string
 //! rather than a human-readable name.  The backend forwards that token as an
 //! HTTP `Authorization: Bearer <token>` header.  The remote server validates
 //! the JWT and responds with grant/reject.
-//!
-//! The structure mirrors `HttpBackend` almost exactly — the key difference is
-//! `json_empty_as_null: true` on each endpoint, which serialises missing
-//! request fields as JSON `null` rather than empty strings, matching the
-//! contract some JWT servers expect.
-//!
-//! The `request_executor` field is the same swappable function-pointer slot
-//! described in `http.rs`, enabling the same test-injection pattern used by
-//! the HTTP backend.
 
 use crate::config::RustAuthConfig;
 use crate::ffi;
@@ -52,21 +41,14 @@ pub struct JwtBackend {
 impl JwtBackend {
     /// Builds the JWT backend from normalized broker options.
     pub fn new(config: &RustAuthConfig, transport_logger: Arc<dyn TransportDebugLogger>) -> Self {
-        // JWT-specific options intentionally mirror the HTTP backend naming while
-        // allowing their own timeout and URI set.
+        // JWT-specific options intentionally mirror the HTTP backend naming.
         let verify_peer = option_true(config.option("jwt_verify_peer"));
         let with_tls = option_true(config.option("jwt_with_tls"));
-        let fallback_timeout_seconds = (config.http_timeout_ms / 1000).clamp(1, 60);
-        let timeout_seconds = config
-            .option("jwt_http_timeout")
-            .and_then(|value| value.parse::<i32>().ok())
-            .filter(|value| *value > 0 && *value <= 600)
-            .unwrap_or(fallback_timeout_seconds);
-        let client_cfg = HttpClientConfig::from_timeout_ms(timeout_seconds * 1000, verify_peer);
+        let client_cfg = HttpClientConfig::from_timeout_ms(config.http_timeout_ms, verify_peer);
 
         let response_mode = parse_response_mode(config.option("jwt_response_mode"));
         let params_mode = parse_params_mode(config.option("jwt_params_mode"));
-        let method = parse_method(config.option("jwt_http_method"));
+        let method = parse_method(config.option("jwt_method"));
         let user_agent = parse_user_agent(
             config.option("jwt_user_agent"),
             config.broker_version.as_deref(),
@@ -174,8 +156,8 @@ impl super::Backend for JwtBackend {
 
         let token = ffi::c_string_or_empty(request.username);
 
-        // Optional superuser checks run before the ACL-specific call for parity
-        // with the HTTP backend and the historical plugin behavior.
+        // Optional superuser checks run before the ACL-specific call, matching
+        // the HTTP backend.
         if let Some(superuser_endpoint) = &self.superuser_endpoint {
             let params = HttpRequestParams::new();
             let result = self.execute(
@@ -303,7 +285,6 @@ mod tests {
             acl_jitter_seconds: 0,
             cache_enabled: false,
             cache_refresh: false,
-            cache_reset: false,
             log_level: ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
             log_to_broker: false,
             log_to_stderr: false,

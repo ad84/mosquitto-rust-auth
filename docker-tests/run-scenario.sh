@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [ "$#" -gt 1 ]; then
-  echo "usage: $0 [all|plain|files-cache|files-cache-sweep|bad-bool|overflow-cache-int|overflow-timeout|broker-mqtt-tls|broker-mtls-acl|broker-wss|http-plain|http-cache|http-tls|http-cache-tls|http-wss|http-cache-wss|jwt-plain|jwt-cache|jwt-tls|jwt-cache-tls|jwt-wss|jwt-cache-wss|http-backend-tls|jwt-backend-tls|backend-fault-acl-500|backend-fault-auth-500|backend-fault-malformed]" >&2
+  echo "usage: $0 [all|plain|files-cache|bad-bool|overflow-cache-int|overflow-timeout|broker-mqtt-tls|broker-mtls-acl|broker-wss|http-plain|http-cache|http-tls|http-cache-tls|http-wss|http-cache-wss|jwt-plain|jwt-cache|jwt-tls|jwt-cache-tls|jwt-wss|jwt-cache-wss|http-backend-tls|jwt-backend-tls|backend-fault-acl-500|backend-fault-auth-500|backend-fault-malformed]" >&2
   exit 1
 fi
 
@@ -498,7 +498,7 @@ expect_broker_startup_failure() {
     return 1
   fi
 
-  if ! compose logs --no-color broker 2>/dev/null | grep -q "$expected_log_pattern"; then
+  if ! compose logs --no-color broker 2>/dev/null | grep "$expected_log_pattern" >/dev/null; then
     log_step "Broker logs did not contain expected pattern: $expected_log_pattern"
     compose logs --no-color broker >&2 || true
     return 1
@@ -733,7 +733,7 @@ run_scenario() {
         -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password
       validate_plain_mqtt mqtt://broker:1883
       log_step "Checking startup log for plugin version line"
-      compose logs --no-color broker 2>/dev/null | grep -q "Plugin mosquitto-rust-auth version" || {
+      compose logs --no-color broker 2>/dev/null | grep "Plugin mosquitto-rust-auth version" >/dev/null || {
         log_step "Missing plugin version line in broker logs"
         compose logs --no-color broker >&2 || true
         return 1
@@ -747,26 +747,6 @@ run_scenario() {
       validate_plain_mqtt mqtt://broker:1883
       run_cache_replay mqtt://broker:1883 test_user test_password test-client
       ;;
-    files-cache-sweep)
-      wait_for_broker mqtt://broker:1883 \
-        -e MOSQUITTO_RUST_AUTH_MQTT_USERNAME=test_user \
-        -e MOSQUITTO_RUST_AUTH_MQTT_PASSWORD=test_password \
-        -e MOSQUITTO_RUST_AUTH_MQTT_CLIENT_ID=test-client
-      validate_plain_mqtt mqtt://broker:1883
-        log_step "Checking startup log for cache=enabled"
-        compose logs --no-color broker 2>/dev/null | grep -q "cache=enabled" || {
-          log_step "Missing cache=enabled startup line in broker logs"
-          compose logs --no-color broker >&2 || true
-          return 1
-        }
-      local sweep_warnings
-      sweep_warnings="$(compose logs --no-color broker 2>/dev/null | grep -c "cache_sweep_minutes" || true)"
-      if [ "$sweep_warnings" != "1" ]; then
-        log_step "Expected exactly 1 cache_sweep_minutes deprecation warning, got $sweep_warnings"
-        compose logs --no-color broker >&2 || true
-        return 1
-      fi
-      ;;
     bad-bool)
       expect_broker_startup_failure "invalid cache value"
       ;;
@@ -774,7 +754,7 @@ run_scenario() {
       expect_broker_startup_failure "invalid auth_cache_seconds value"
       ;;
     overflow-timeout)
-      expect_broker_startup_failure "invalid rust_auth_shutdown_timeout_ms value"
+      expect_broker_startup_failure "invalid shutdown_timeout_ms value"
       ;;
     broker-mqtt-tls)
       wait_for_broker mqtts://broker:8883 \
@@ -1063,7 +1043,6 @@ case "$scenario_arg" in
   all)
     run_scenario plain files.conf plain.conf mqtt://broker:1883
     run_scenario files-cache files-cache.conf plain.conf mqtt://broker:1883
-    run_scenario files-cache-sweep files-cache-sweep.conf plain.conf mqtt://broker:1883
     run_scenario bad-bool bad-bool.conf plain.conf mqtt://broker:1883
     run_scenario overflow-cache-int overflow-cache-int.conf plain.conf mqtt://broker:1883
     run_scenario overflow-timeout overflow-timeout.conf plain.conf mqtt://broker:1883
@@ -1093,9 +1072,6 @@ case "$scenario_arg" in
     ;;
   files-cache)
     run_scenario files-cache files-cache.conf plain.conf mqtt://broker:1883
-    ;;
-  files-cache-sweep)
-    run_scenario files-cache-sweep files-cache-sweep.conf plain.conf mqtt://broker:1883
     ;;
   bad-bool)
     run_scenario bad-bool bad-bool.conf plain.conf mqtt://broker:1883

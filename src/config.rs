@@ -4,28 +4,13 @@
 //! module converts that input into owned Rust values, applies defaults, and
 //! rejects backend-specific misconfiguration before the core is constructed.
 //!
-//! # Go / TypeScript orientation
-//!
-//! In Go you'd return `(Config, error)` from a `ParseConfig` function.  In
-//! TypeScript you'd return a `Config | Error` discriminated union or throw.
-//! Rust uses `Result<T, E>`: `Ok(value)` on success and `Err(code)` on
-//! failure.  The `?` operator (used extensively below) is shorthand for
-//! "return `Err(...)` early if this sub-call failed", equivalent to Go's
-//! `if err != nil { return err }` idiom.
-//!
-//! - `Option<T>` is the null-safety type: `Some(value)` or `None`.  It maps
-//!   to TypeScript's `T | undefined` or Go's pointer-to-T (nil meaning absent).
-//! - `HashMap<K, V>` is an unordered key-value map, equivalent to Go's
-//!   `map[K]V` or TypeScript's `Map<K, V>` / `Record<string, V>`.
-
 use std::collections::HashMap;
 
 use libc::c_int;
 
 use crate::ffi;
 
-// The Rust port currently instantiates exactly one backend per core handle, even
-// though the option syntax still comes from the original multi-backend plugin.
+// Each core handle owns exactly one backend.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendKind {
     Files,
@@ -47,7 +32,6 @@ pub struct RustAuthConfig {
     pub acl_jitter_seconds: i32,
     pub cache_enabled: bool,
     pub cache_refresh: bool,
-    pub cache_reset: bool,
     pub log_level: ffi::rust_auth_log_level,
     pub log_to_broker: bool,
     pub log_to_stderr: bool,
@@ -58,9 +42,11 @@ impl RustAuthConfig {
     /// Builds a validated Rust config snapshot from the raw C ABI struct.
     pub fn from_ffi(config: &ffi::rust_auth_core_config) -> Result<Self, c_int> {
         // Parse string options first so backend validation can reason over a
-        // single map regardless of whether keys arrived prefixed or unprefixed.
+        // single owned map.
         let options = parse_options(config.options, config.option_count)?;
         let backend = parse_backend(&options)?;
+        validate_known_options(backend, &options)?;
+        validate_option_values(backend, &options)?;
         validate_backend_options(backend, &options)?;
 
         Ok(Self {
@@ -74,7 +60,6 @@ impl RustAuthConfig {
             acl_jitter_seconds: sanitize_non_negative(config.acl_jitter_seconds, 0),
             cache_enabled: config.cache_enabled,
             cache_refresh: config.cache_refresh,
-            cache_reset: config.cache_reset,
             log_level: config.log_level,
             log_to_broker: config.log_to_broker,
             log_to_stderr: config.log_to_stderr,
@@ -82,14 +67,9 @@ impl RustAuthConfig {
         })
     }
 
-    // Most options still accept both raw keys and `rust_auth_`-prefixed keys for
-    // compatibility with existing broker configurations.
-    /// Returns a normalized option value, checking both legacy and prefixed keys.
+    /// Returns a configured option value.
     pub fn option(&self, key: &str) -> Option<&str> {
-        self.options
-            .get(key)
-            .or_else(|| self.options.get(&format!("rust_auth_{key}")))
-            .map(String::as_str)
+        self.options.get(key).map(String::as_str)
     }
 }
 
@@ -129,29 +109,120 @@ fn parse_options(
 }
 
 fn parse_backend(options: &HashMap<String, String>) -> Result<BackendKind, c_int> {
-    // Keep the old comma-separated syntax but reject anything other than a
-    // single concrete backend, which is what this implementation supports.
     let raw = options
-        .get("backends")
+        .get("backend")
         .map(String::as_str)
         .ok_or(ffi::MOSQ_ERR_INVAL)?;
 
-    let backends: Vec<&str> = raw
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .collect();
+    match raw {
+        "files" => Ok(BackendKind::Files),
+        "http" => Ok(BackendKind::Http),
+        "jwt" => Ok(BackendKind::Jwt),
+        _ => Err(ffi::MOSQ_ERR_INVAL),
+    }
+}
 
-    if backends.len() != 1 {
+fn validate_known_options(
+    backend: BackendKind,
+    options: &HashMap<String, String>,
+) -> Result<(), c_int> {
+    const COMMON: &[&str] = &[
+        "backend",
+        "register",
+        "http_timeout_ms",
+        "shutdown_timeout_ms",
+        "log_level",
+        "log_dest",
+        "cache",
+        "auth_cache_seconds",
+        "acl_cache_seconds",
+        "auth_jitter_seconds",
+        "acl_jitter_seconds",
+        "cache_refresh",
+    ];
+    const FILES: &[&str] = &["files_password_path", "files_acl_path", "files_hasher"];
+    const HTTP: &[&str] = &[
+        "http_host",
+        "http_port",
+        "http_getuser_uri",
+        "http_aclcheck_uri",
+        "http_superuser_uri",
+        "http_response_mode",
+        "http_params_mode",
+        "http_method",
+        "http_user_agent",
+        "http_verify_peer",
+        "http_with_tls",
+    ];
+    const JWT: &[&str] = &[
+        "jwt_host",
+        "jwt_port",
+        "jwt_getuser_uri",
+        "jwt_aclcheck_uri",
+        "jwt_superuser_uri",
+        "jwt_response_mode",
+        "jwt_params_mode",
+        "jwt_method",
+        "jwt_user_agent",
+        "jwt_verify_peer",
+        "jwt_with_tls",
+    ];
+
+    let backend_options = match backend {
+        BackendKind::Files => FILES,
+        BackendKind::Http => HTTP,
+        BackendKind::Jwt => JWT,
+    };
+
+    if options
+        .keys()
+        .any(|key| !COMMON.contains(&key.as_str()) && !backend_options.contains(&key.as_str()))
+    {
         return Err(ffi::MOSQ_ERR_INVAL);
     }
 
-    match backends[0] {
-        "files" => Ok(BackendKind::Files),
-        "http" => Ok(BackendKind::Http),
-        "jwt" | "jwt_remote" => Ok(BackendKind::Jwt),
-        _ => Err(ffi::MOSQ_ERR_INVAL),
+    Ok(())
+}
+
+fn validate_option_values(
+    backend: BackendKind,
+    options: &HashMap<String, String>,
+) -> Result<(), c_int> {
+    let choice = |key: &str, allowed: &[&str]| {
+        options.get(key).is_none_or(|value| {
+            allowed
+                .iter()
+                .any(|candidate| value.eq_ignore_ascii_case(candidate))
+        })
+    };
+    let boolean = |key: &str| choice(key, &["true", "false", "yes", "no", "on", "off", "1", "0"]);
+
+    if !choice(
+        "log_level",
+        &["debug", "info", "notice", "warn", "warning", "error", "err"],
+    ) || !choice("log_dest", &["broker", "stderr", "both"])
+    {
+        return Err(ffi::MOSQ_ERR_INVAL);
     }
+
+    let prefix = match backend {
+        BackendKind::Files => return Ok(()),
+        BackendKind::Http => "http",
+        BackendKind::Jwt => "jwt",
+    };
+
+    if !choice(
+        &format!("{prefix}_response_mode"),
+        &["status", "text", "json"],
+    ) || !choice(&format!("{prefix}_params_mode"), &["json", "form"])
+        || !choice(&format!("{prefix}_method"), &["POST", "GET", "PUT"])
+        || !boolean(&format!("{prefix}_verify_peer"))
+        || !boolean(&format!("{prefix}_with_tls"))
+    {
+        return Err(ffi::MOSQ_ERR_INVAL);
+    }
+
+    Ok(())
 }
 
 fn validate_backend_options(
@@ -160,19 +231,27 @@ fn validate_backend_options(
 ) -> Result<(), c_int> {
     // Validation stays intentionally strict so startup fails before any callback
     // path can observe a half-configured backend.
-    let has = |key: &str| -> bool {
-        options.get(key).is_some_and(|v| !v.is_empty())
-            || options
-                .get(&format!("rust_auth_{key}"))
-                .is_some_and(|v| !v.is_empty())
-    };
+    let has = |key: &str| -> bool { options.get(key).is_some_and(|v| !v.is_empty()) };
 
     match backend {
         BackendKind::Files => {
             if !has("files_password_path") && !has("files_acl_path") {
                 return Err(ffi::MOSQ_ERR_INVAL);
             }
-            if has("files_password_path") && !has("files_hasher") {
+            let register = options.get("register").map(String::as_str);
+            let registers = |callback: &str| {
+                register.is_none_or(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .any(|item| item.eq_ignore_ascii_case(callback))
+                })
+            };
+
+            if registers("user") && (!has("files_password_path") || !has("files_hasher")) {
+                return Err(ffi::MOSQ_ERR_INVAL);
+            }
+            if registers("acl") && !has("files_acl_path") {
                 return Err(ffi::MOSQ_ERR_INVAL);
             }
             Ok(())
@@ -193,15 +272,6 @@ fn validate_backend_options(
                 || !has("jwt_getuser_uri")
                 || !has("jwt_aclcheck_uri")
             {
-                return Err(ffi::MOSQ_ERR_INVAL);
-            }
-
-            let mode = options
-                .get("jwt_mode")
-                .or_else(|| options.get("rust_auth_jwt_mode"))
-                .map(String::as_str)
-                .unwrap_or("");
-            if mode != "remote" {
                 return Err(ffi::MOSQ_ERR_INVAL);
             }
 
@@ -267,7 +337,6 @@ mod tests {
             acl_jitter_seconds: 4,
             cache_enabled: true,
             cache_refresh: false,
-            cache_reset: false,
             log_level: ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_WARNING,
             log_to_broker: false,
             log_to_stderr: false,
@@ -288,23 +357,19 @@ mod tests {
 
     #[test]
     fn parse_options_last_duplicate_wins() {
-        let (_strings, options) = make_options(&[("backends", "http"), ("backends", "jwt")]);
+        let (_strings, options) = make_options(&[("backend", "http"), ("backend", "jwt")]);
 
         let parsed =
             parse_options(options.as_ptr(), options.len() as c_int).expect("parsed options");
 
-        assert_eq!(parsed.get("backends").map(String::as_str), Some("jwt"));
+        assert_eq!(parsed.get("backend").map(String::as_str), Some("jwt"));
     }
 
     #[test]
-    fn option_prefers_direct_key_then_prefix_fallback() {
+    fn option_returns_exact_key_only() {
         let mut options = HashMap::new();
         options.insert("http_host".to_string(), "direct-host".to_string());
-        options.insert(
-            "rust_auth_http_host".to_string(),
-            "prefixed-host".to_string(),
-        );
-        options.insert("rust_auth_http_port".to_string(), "5081".to_string());
+        options.insert("http_port".to_string(), "5081".to_string());
 
         let config = RustAuthConfig {
             backend: BackendKind::Http,
@@ -317,7 +382,6 @@ mod tests {
             acl_jitter_seconds: 0,
             cache_enabled: false,
             cache_refresh: false,
-            cache_reset: false,
             log_level: ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
             log_to_broker: false,
             log_to_stderr: false,
@@ -330,13 +394,13 @@ mod tests {
     }
 
     #[test]
-    fn from_ffi_sanitizes_bounds_and_accepts_prefixed_http_options() {
+    fn from_ffi_sanitizes_bounds_and_accepts_http_options() {
         let (strings, options) = make_options(&[
-            ("backends", "http"),
-            ("rust_auth_http_host", "backend"),
-            ("rust_auth_http_port", "5081"),
-            ("rust_auth_http_getuser_uri", "/user"),
-            ("rust_auth_http_aclcheck_uri", "/acl"),
+            ("backend", "http"),
+            ("http_host", "backend"),
+            ("http_port", "5081"),
+            ("http_getuser_uri", "/user"),
+            ("http_aclcheck_uri", "/acl"),
         ]);
         let broker_version = CString::new("2.1.0").expect("cstring");
         let mut config = make_core_config(&options);
@@ -359,7 +423,7 @@ mod tests {
     #[test]
     fn validate_backend_options_rejects_invalid_backend_shapes() {
         let mut files = HashMap::new();
-        files.insert("backends".to_string(), "files".to_string());
+        files.insert("backend".to_string(), "files".to_string());
         files.insert(
             "files_password_path".to_string(),
             "/tmp/passwords".to_string(),
@@ -370,14 +434,28 @@ mod tests {
         );
 
         let mut jwt = HashMap::new();
-        jwt.insert("backends".to_string(), "jwt".to_string());
+        jwt.insert("backend".to_string(), "jwt".to_string());
         jwt.insert("jwt_host".to_string(), "backend".to_string());
         jwt.insert("jwt_port".to_string(), "5081".to_string());
         jwt.insert("jwt_getuser_uri".to_string(), "/user".to_string());
         jwt.insert("jwt_aclcheck_uri".to_string(), "/acl".to_string());
-        jwt.insert("jwt_mode".to_string(), "local".to_string());
+        assert_eq!(validate_backend_options(BackendKind::Jwt, &jwt), Ok(()));
+    }
+
+    #[test]
+    fn validate_known_options_rejects_removed_and_cross_backend_keys() {
+        let mut options = HashMap::new();
+        options.insert("backend".to_string(), "http".to_string());
+        options.insert("backends".to_string(), "http".to_string());
         assert_eq!(
-            validate_backend_options(BackendKind::Jwt, &jwt),
+            validate_known_options(BackendKind::Http, &options),
+            Err(ffi::MOSQ_ERR_INVAL)
+        );
+
+        options.remove("backends");
+        options.insert("jwt_host".to_string(), "backend".to_string());
+        assert_eq!(
+            validate_known_options(BackendKind::Http, &options),
             Err(ffi::MOSQ_ERR_INVAL)
         );
     }

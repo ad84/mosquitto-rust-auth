@@ -4,32 +4,6 @@
 //! callback admission during shutdown, result caching, log forwarding, and the
 //! opaque handle passed over the C ABI.
 //!
-//! # Go / TypeScript orientation
-//!
-//! Think of this module as the "runtime glue" layer.  In Go you might have a
-//! central `Server` struct holding a `sync.Mutex`, a `sync.Cond`, and an
-//! interface value.  The Rust equivalents used here are:
-//!
-//! - `Arc<T>` — an atomically reference-counted smart pointer.  Like Go's
-//!   garbage collector, it keeps shared data alive as long as anyone holds a
-//!   copy, but it works through explicit reference counts rather than a GC.
-//!   In TypeScript terms it is similar to sharing an object reference across
-//!   closures, except the lifetime is statically tracked by the compiler.
-//!
-//! - `Mutex<T>` — unlike Go's `sync.Mutex`, Rust's `Mutex` *owns* the
-//!   protected data.  You cannot access the inner value without calling
-//!   `.lock()`, which returns a `MutexGuard` that auto-releases on drop (like
-//!   Go's `defer mu.Unlock()`).  This makes it impossible to forget unlocking.
-//!
-//! - `Condvar` — a condition variable paired with the mutex above.  Equivalent
-//!   to Go's `sync.Cond`.  Used here to block `destroy` until all in-flight
-//!   callbacks have finished, similar to a `sync.WaitGroup` countdown to zero.
-//!
-//! - `Box<dyn Backend>` — a heap-allocated value that implements the `Backend`
-//!   trait (interface).  `Box` = Go `new(T)` or TS `new T()` stored on the
-//!   heap.  `dyn Backend` = Go `Backend` interface or TS `Backend` type —
-//!   dynamic dispatch decided at runtime.
-
 use std::ffi::CString;
 use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -50,8 +24,7 @@ use crate::cache::build_cache_service_for_tests;
 
 // The core owns all cross-cutting behavior shared by every backend: callback
 // lifetime tracking, shutdown coordination, logging, and auth result caching.
-// In Go this would be a plain `const` / `iota` block; Rust uses a typed enum so
-// the compiler rejects invalid state transitions at compile time.
+// A typed enum prevents invalid state transitions.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum Lifecycle {
     Running,
@@ -70,8 +43,7 @@ struct RuntimeState {
 // Broker logging is optional and can be reconfigured after startup, so the
 // callback pointer and userdata live behind a mutex.
 // `AtomicPtr` allows the userdata pointer to be updated from another thread
-// without taking the full mutex lock — it is Rust's equivalent to Go's
-// `atomic.Pointer[T]` or `sync/atomic.StorePointer`.
+// without taking the full mutex lock.
 struct LogSink {
     callback: ffi::rust_auth_log_callback_fn,
     userdata: AtomicPtr<c_void>,
@@ -185,11 +157,6 @@ impl CoreLogger {
     }
 }
 
-// `impl TransportDebugLogger for CoreLogger` satisfies the `TransportDebugLogger`
-// interface (trait) for `CoreLogger`.  In Go this would be implicit — any type
-// with the right methods automatically satisfies an interface.  In Rust you
-// write an explicit `impl Trait for Type` block; the compiler then checks the
-// method signatures match.
 impl TransportDebugLogger for CoreLogger {
     fn is_debug_enabled(&self) -> bool {
         self.level_enabled(ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_DEBUG)
@@ -205,22 +172,6 @@ impl TransportDebugLogger for CoreLogger {
 }
 
 // This is the single object referenced through the opaque C handle.
-// Its fields use several Rust ownership patterns worth noting:
-//
-// - `Mutex<RuntimeState>` — the mutex *owns* the state it guards.  The borrow
-//   checker statically prevents accessing `RuntimeState` without locking first.
-//
-// - `Arc<dyn CacheService>` — a shared-ownership (`Arc`) pointer to a
-//   heap-allocated value whose concrete type is hidden behind the `CacheService`
-//   trait (dynamic dispatch).  `Arc` is thread-safe reference counting; `Rc`
-//   would be the single-threaded variant.  In Go the equivalent is an interface
-//   value shared via pointer; in TypeScript it is an object conforming to an
-//   interface passed by reference.
-//
-// - `Box<dyn Backend>` — sole ownership (`Box`) of a heap-allocated trait object.
-//   Unlike `Arc`, only one `Box` owner exists at a time, and dropping it frees
-//   the memory.  Go's `new(BackendImpl)` returning an interface value is the
-//   closest analogy.
 pub struct RustAuthCoreHandle {
     runtime: Mutex<RuntimeState>,
     lifecycle_cv: Condvar,
@@ -253,13 +204,6 @@ impl RustAuthCoreHandle {
         let acl_cache_seconds = parsed_config.acl_cache_seconds.max(0);
         let cache = build_cache_service(&parsed_config);
 
-        if parsed_config.option("cache_sweep_minutes").is_some() {
-            logger.log_text(
-                ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_WARNING,
-                "cache",
-                "the cache_sweep_minutes option is deprecated and ignored; Moka eviction handles expiry internally",
-            );
-        }
         logger.log_text(
             ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
             "cache",
@@ -365,9 +309,7 @@ impl RustAuthCoreHandle {
     /// Waits for active callbacks to drain, then runs backend cleanup exactly once.
     ///
     /// `self` is consumed by value (not `&self`) because this function takes
-    /// ownership and drops the handle.  In Go you'd use a finalizer or explicit
-    /// `Close()` method; in TypeScript you'd use a `[Symbol.dispose]` method.
-    /// Taking `self` by value makes it a compile-time error to use the handle
+    /// ownership and drops the handle. Taking `self` by value prevents use
     /// after calling `destroy_wait`.
     pub fn destroy_wait(self) {
         // Consume the handle so no more Rust-side references can exist while we
@@ -801,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_user_cache_map_key_matches_legacy_serialized_shape_hash() {
+    fn auth_user_cache_map_key_matches_stable_hash_vector() {
         let (_username, _password, _client_id, request) = make_auth_user_request();
 
         assert_eq!(
@@ -811,7 +753,7 @@ mod tests {
     }
 
     #[test]
-    fn auth_acl_cache_map_key_matches_legacy_serialized_shape_hash() {
+    fn auth_acl_cache_map_key_matches_stable_hash_vector() {
         let (_username, _client_id, _topic, request) = make_auth_acl_request();
 
         assert_eq!(

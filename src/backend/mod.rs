@@ -3,19 +3,6 @@
 //! Each backend is responsible only for translating a broker auth request into
 //! a grant, reject, or error result. The core handles all shared concerns.
 //!
-//! # Go / TypeScript orientation
-//!
-//! `pub trait Backend` is Rust's equivalent of a Go interface or a TypeScript
-//! interface type.  Any struct that provides matching `auth_user`, `auth_acl`,
-//! and (optionally) `cleanup` methods satisfies the trait.  Unlike Go, where
-//! interface satisfaction is implicit, Rust requires an explicit
-//! `impl Backend for MyType { ... }` block, which the compiler verifies.
-//!
-//! `fn cleanup(&self) {}` is a *default method implementation* — the trait
-//! provides a no-op body so implementors that don't need cleanup don't have to
-//! write it.  In Go you'd embed a struct with a no-op method; in TypeScript
-//! you'd provide an optional method or a base class with an empty implementation.
-
 pub mod files;
 pub mod http;
 pub mod jwt;

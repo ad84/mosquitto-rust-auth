@@ -4,28 +4,6 @@
 //! HTTP parameters. This module centralizes request construction, encoding, and
 //! response parsing so both backends follow the same transport contract.
 //!
-//! # Go / TypeScript orientation
-//!
-//! `pub trait TransportDebugLogger: Send + Sync` is an interface with
-//! *trait bounds*.  `Send` means values of this type can be moved to another
-//! thread (like Go's normal value semantics).  `Sync` means shared references
-//! (`&T`) can be sent to another thread (like protecting data with a
-//! `sync.RWMutex` that allows concurrent reads).  Both bounds are required
-//! because the logger is stored inside `Arc` and accessed from multiple
-//! threads.
-//!
-//! `pub fn debug_lazy<F: FnOnce() -> String>` is a *generic function* — `F` is
-//! a type parameter constrained to be a callable that produces a `String`.  In
-//! Go you'd write `func DebugLazy(logger Logger, formatter func() string)`.
-//! In TypeScript you'd write `debugLazy(logger: Logger, formatter: () => string)`.
-//! The lazy evaluation avoids building the debug string when debug logging is
-//! disabled — the same optimisation as Go's `if logger.IsDebug() { ... }` guard.
-//!
-//! `ResponseMode` and `ParamsMode` are plain C-like enums — equivalent to
-//! TypeScript's `const enum` or Go's `const (... = iota)` block.  They are
-//! `#[derive(Copy, Clone)]` which means they are bitwise-copyable (no heap
-//! allocation, no reference counting), just like integers.
-
 use std::io::{self, Read};
 use std::time::Duration;
 
@@ -64,8 +42,8 @@ where
     }
 }
 
-// Mirrors the response-shape variants exposed by the legacy C plugin options.
-// Keeping the enum small lets the backends normalize transport handling here and
+// Supported response-shape variants for remote backends. Keeping the enum small
+// lets the backends normalize transport handling here and
 // leave policy decisions to the caller.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ResponseMode {
@@ -123,8 +101,7 @@ impl HttpRequestParams {
 }
 
 impl HttpClientConfig {
-    // The original plugin treated non-positive values as misconfiguration and
-    // fell back to a short default timeout instead of disabling timeouts.
+    // Non-positive values fall back to a short timeout instead of disabling it.
     /// Builds a transport config from a millisecond timeout and TLS verification flag.
     pub fn from_timeout_ms(timeout_ms: i32, verify_peer: bool) -> Self {
         let ms = if timeout_ms <= 0 { 5000 } else { timeout_ms } as u64;
@@ -175,7 +152,7 @@ pub fn execute_request(
     }
 
     // The backends intentionally reject form-encoded GET-style requests because
-    // the original plugin only ever wrote form data in request bodies.
+    // form data is only written in request bodies.
     let body = match endpoint.params_mode {
         ParamsMode::Json => match build_json_body(params, endpoint.json_empty_as_null) {
             Some(encoded) => encoded,
@@ -392,7 +369,7 @@ impl Serialize for JsonBody<'_> {
         for (key, value) in &self.0.pairs {
             if key == "acc" {
                 // ACL access values must stay numeric because the HTTP fixtures and
-                // the original plugin expect integers, not quoted strings.
+                // the backend contract expects integers, not quoted strings.
                 let access = value.parse::<i64>().map_err(serde::ser::Error::custom)?;
                 root.serialize_entry(key, &access)?;
                 continue;
@@ -488,7 +465,7 @@ fn redact_bearer_token(token: &str) -> String {
 }
 /// Shared option helpers used by HTTP and JWT backends.
 pub(crate) fn parse_response_mode(mode: Option<&str>) -> ResponseMode {
-    // Unrecognized values fall back to status-code mode for compatibility.
+    // Unrecognized values fall back to status-code mode.
     match mode {
         Some("json") => ResponseMode::Json,
         Some("text") => ResponseMode::Text,
@@ -505,7 +482,7 @@ pub(crate) fn parse_params_mode(mode: Option<&str>) -> ParamsMode {
 }
 
 pub(crate) fn parse_method(method: Option<&str>) -> String {
-    // Restrict methods to the known legacy set instead of forwarding arbitrary verbs.
+    // Restrict methods to the documented set instead of forwarding arbitrary verbs.
     match method {
         Some("GET") => "GET".to_string(),
         Some("PUT") => "PUT".to_string(),
@@ -650,7 +627,7 @@ fn parse_success_response(response: UreqResponse, mode: ResponseMode) -> ParseSu
                 }
             };
 
-            // The historical plugin contract is intentionally strict here: only
+            // The backend contract is intentionally strict here: only
             // the exact string `ok` grants access.
             if body == "ok" {
                 ParseSuccessOutcome {
