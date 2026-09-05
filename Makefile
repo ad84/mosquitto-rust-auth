@@ -4,6 +4,7 @@ SHELL := /bin/sh
 
 BUILD_SCRIPT := scripts/build-plugin.sh
 AUDIT_SCRIPT := scripts/audit-rust-auth.sh
+AUDIT_SCRIPT_PY := scripts/audit_rust_auth.py
 SCENARIO_SCRIPT := docker-tests/run-scenario.sh
 ARM64_SCENARIO_SCRIPT := arm64/run-scenario.sh
 
@@ -34,6 +35,14 @@ audit:
 	cargo clippy --all-targets -- -D warnings
 	cargo test
 	bash $(AUDIT_SCRIPT)
+
+# Temporary alongside audit-rust-auth.sh until cutover; adds deny(unsafe_code) coverage checks.
+.PHONY: audit-py
+audit-py:
+	cargo fmt --check
+	cargo clippy --all-targets -- -D warnings
+	cargo test
+	python3 $(AUDIT_SCRIPT_PY)
 
 .PHONY: audit-deps
 audit-deps:
