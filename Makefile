@@ -11,9 +11,16 @@ ARM64_SCENARIO_SCRIPT := arm64/run-scenario.sh
 CONTAINER_CLI ?= docker
 
 BROKER_IMAGE ?= mosquitto-rust-auth:dev
+PODMAN_IMAGE ?= mosquitto-rust-auth:arm64
 FILES_TEST_IMAGE ?= mosquitto-rust-auth-files-test:dev
 BACKEND_FIXTURE_IMAGE ?= mosquitto-rust-auth-backend-fixture:dev
 MQTT_TESTS_IMAGE ?= mosquitto-rust-auth-mqtt-tests:dev
+
+DOCKERHUB_IMAGE ?= docker.io/ad84/mosquitto-rust-auth
+IMAGE_VERSION ?= $(shell sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
+IMAGE_PLATFORMS ?= linux/amd64,linux/arm64,linux/arm/v6
+OCI_ARCHIVE ?= target/mosquitto-rust-auth-$(IMAGE_VERSION).oci.tar
+VCS_REF ?= $(shell git rev-parse --verify HEAD 2>/dev/null || echo unknown)
 
 SCENARIO ?= plain
 
@@ -60,6 +67,41 @@ audit-deps:
 .PHONY: docker-broker
 docker-broker:
 	$(CONTAINER_CLI) build --target broker -t $(BROKER_IMAGE) .
+
+.PHONY: podman-build
+podman-build:
+	podman build \
+		--format oci \
+		--platform linux/arm64 \
+		--target broker \
+		--build-arg IMAGE_VERSION=$(IMAGE_VERSION) \
+		--build-arg VCS_REF=$(VCS_REF) \
+		-t $(PODMAN_IMAGE) \
+		.
+
+.PHONY: docker-multiarch
+docker-multiarch:
+	mkdir -p $(dir $(OCI_ARCHIVE))
+	docker buildx build \
+		--platform $(IMAGE_PLATFORMS) \
+		--target broker \
+		--build-arg IMAGE_VERSION=$(IMAGE_VERSION) \
+		--build-arg VCS_REF=$(VCS_REF) \
+		-t $(DOCKERHUB_IMAGE):$(IMAGE_VERSION) \
+		--output type=oci,dest=$(OCI_ARCHIVE) \
+		.
+
+.PHONY: docker-publish
+docker-publish:
+	docker buildx build \
+		--platform $(IMAGE_PLATFORMS) \
+		--target broker \
+		--build-arg IMAGE_VERSION=$(IMAGE_VERSION) \
+		--build-arg VCS_REF=$(VCS_REF) \
+		-t $(DOCKERHUB_IMAGE):$(IMAGE_VERSION) \
+		-t $(DOCKERHUB_IMAGE):latest \
+		--push \
+		.
 
 .PHONY: docker-files-test
 docker-files-test:

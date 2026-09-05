@@ -1,8 +1,11 @@
 ARG MOSQUITTO_VERSION=2.1.2
+ARG IMAGE_VERSION=dev
+ARG VCS_REF=unknown
 
-FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.95-alpine AS build_base
+FROM --platform=$BUILDPLATFORM docker.io/library/rust:1.98-alpine AS build_base
 ARG MOSQUITTO_VERSION
 ARG TARGETARCH
+ARG TARGETVARIANT
 
 RUN --mount=type=cache,target=/var/cache/apk \
     set -eux; \
@@ -27,10 +30,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
             *) echo "Unsupported build host architecture: $(uname -m)"; exit 1 ;; \
         esac; \
     fi; \
-    case "$arch" in \
-        amd64) rust_target=x86_64-unknown-linux-musl ;; \
-        arm64) rust_target=aarch64-unknown-linux-musl ;; \
-        *) echo "Unsupported TARGETARCH: $arch"; exit 1 ;; \
+    case "$arch/${TARGETVARIANT:-}" in \
+        amd64/) rust_target=x86_64-unknown-linux-musl ;; \
+        arm64/|arm64/v8) rust_target=aarch64-unknown-linux-musl ;; \
+        arm/v6) rust_target=arm-unknown-linux-musleabihf ;; \
+        *) echo "Unsupported target architecture: $arch/${TARGETVARIANT:-}"; exit 1 ;; \
     esac; \
     rustup target add "$rust_target"; \
     cargo install --locked cargo-zigbuild
@@ -38,6 +42,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
 FROM build_base AS builder
 ARG MOSQUITTO_VERSION
 ARG TARGETARCH
+ARG TARGETVARIANT
 WORKDIR /src
 
 COPY Cargo.toml Cargo.lock build.rs ./
@@ -70,19 +75,21 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
             *) echo "Unsupported build host architecture: $(uname -m)"; exit 1 ;; \
         esac; \
     fi; \
-    case "$arch" in \
-        amd64) rust_target=x86_64-unknown-linux-musl; zig_target=x86_64-linux-musl ;; \
-        arm64) rust_target=aarch64-unknown-linux-musl; zig_target=aarch64-linux-musl ;; \
-        *) echo "Unsupported TARGETARCH: $arch"; exit 1 ;; \
+    case "$arch/${TARGETVARIANT:-}" in \
+        amd64/) rust_target=x86_64-unknown-linux-musl; zig_target=x86_64-linux-musl ;; \
+        arm64/|arm64/v8) rust_target=aarch64-unknown-linux-musl; zig_target=aarch64-linux-musl ;; \
+        arm/v6) rust_target=arm-unknown-linux-musleabihf; zig_target=arm-linux-musleabihf ;; \
+        *) echo "Unsupported target architecture: $arch/${TARGETVARIANT:-}"; exit 1 ;; \
     esac; \
     cargo zigbuild --release --target "$rust_target"; \
+    mkdir -p /tmp/target-include/cjson; \
+    cp /usr/include/cjson/cJSON.h /tmp/target-include/cjson/cJSON.h; \
     zig cc \
         -target "$zig_target" \
         -shared \
         -fPIC \
         -I /tmp/mosquitto-src/include \
-        -I /usr/include \
-        -I /usr/include/cjson \
+        -I /tmp/target-include \
         c-shim/plugin.c \
         "target/$rust_target/release/libmosquitto_rust_auth.a" \
         -Wl,--no-as-needed \
@@ -95,6 +102,15 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
 
 FROM docker.io/library/eclipse-mosquitto:${MOSQUITTO_VERSION}-alpine AS broker
 ARG MOSQUITTO_VERSION
+ARG IMAGE_VERSION
+ARG VCS_REF
+
+LABEL org.opencontainers.image.title="mosquitto-rust-auth" \
+    org.opencontainers.image.description="Mosquitto authentication and authorization plugin written in Rust" \
+    org.opencontainers.image.source="https://github.com/ad84/mosquitto-rust-auth" \
+    org.opencontainers.image.licenses="MIT OR Apache-2.0" \
+    org.opencontainers.image.version="$IMAGE_VERSION" \
+    org.opencontainers.image.revision="$VCS_REF"
 
 ENV LD_LIBRARY_PATH=/mosquitto/lib
 

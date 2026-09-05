@@ -41,6 +41,61 @@ Set `CONTAINER_CLI=podman` on the Make command to build with Podman. The image
 contains the broker and plugin but no authentication backend configuration;
 mount a Mosquitto configuration under `/mosquitto/config` before using it.
 
+### Podman and MikroTik ARM64
+
+Build an OCI-format ARM64 broker image with Podman:
+
+```sh
+make podman-build
+podman image inspect mosquitto-rust-auth:arm64 \
+  --format 'architecture={{.Architecture}} os={{.Os}}'
+```
+
+Override `PODMAN_IMAGE` to choose another local name. The target always builds
+`linux/arm64`, matching ARM64 MikroTik routers that support OCI containers.
+
+### Public multi-platform image
+
+The publishing targets default to `docker.io/ad84/mosquitto-rust-auth` and read
+the image version from the `[package]` version in `Cargo.toml`. Before the first
+publish, create that Docker Hub repository as public and ensure Docker Desktop
+is signed in to the `ad84` account.
+
+Build the complete image index as a local OCI archive without publishing it:
+
+```sh
+make docker-multiarch
+```
+
+The archive is written to `target/mosquitto-rust-auth-<version>.oci.tar`. It
+contains `linux/amd64`, `linux/arm64`, and `linux/arm/v6`. The official
+Mosquitto image publishes 32-bit ARM as ARMv6; that image also runs on ARMv7
+hardware.
+
+After verifying the archive, publish the versioned tag and update `latest` in
+one command:
+
+```sh
+make docker-publish
+docker buildx imagetools inspect docker.io/ad84/mosquitto-rust-auth:latest
+```
+
+For version `0.1.1`, this pushes `ad84/mosquitto-rust-auth:0.1.1` and
+`ad84/mosquitto-rust-auth:latest`. Override `DOCKERHUB_IMAGE`, `IMAGE_VERSION`,
+`IMAGE_PLATFORMS`, `OCI_ARCHIVE`, or `VCS_REF` on the Make command when needed.
+Publishing is deliberately manual and `make docker-multiarch` never pushes.
+
+Pull the public image with either Docker or Podman:
+
+```sh
+docker pull ad84/mosquitto-rust-auth:latest
+podman pull docker.io/ad84/mosquitto-rust-auth:latest
+```
+
+The published image does not contain authentication credentials or a selected
+backend. Mount the required Mosquitto configuration and credential files under
+`/mosquitto/config` before deployment.
+
 ## Minimal configuration
 
 Mosquitto passes plugin settings with an `auth_opt_` prefix. The plugin accepts
