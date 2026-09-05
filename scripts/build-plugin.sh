@@ -210,8 +210,10 @@ cd "$project_dir"
 
 mkdir -p "$(dirname -- "$output_path")"
 
+# Optimize the C shim while retaining undefined-behavior and stack checks.
 "$zig_cmd" cc \
   -target "$zig_target" \
+  -O2 -fsanitize=undefined -fstack-protector-strong \
   -shared \
   -fPIC \
   -I "$include_dir" \

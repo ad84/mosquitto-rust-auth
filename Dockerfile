@@ -84,8 +84,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
     cargo zigbuild --release --target "$rust_target"; \
     mkdir -p /tmp/target-include/cjson; \
     cp /usr/include/cjson/cJSON.h /tmp/target-include/cjson/cJSON.h; \
+    # Optimize the C shim while retaining undefined-behavior and stack checks.
     zig cc \
         -target "$zig_target" \
+        -O2 -fsanitize=undefined -fstack-protector-strong \
         -shared \
         -fPIC \
         -I /tmp/mosquitto-src/include \

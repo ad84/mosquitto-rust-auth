@@ -57,8 +57,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry/cache \
         *) echo "Unsupported TARGETARCH: $TARGETARCH"; exit 1 ;; \
     esac; \
     cargo zigbuild --release --target "$rust_target"; \
+    # Optimize the C shim while retaining undefined-behavior and stack checks.
     zig cc \
         -target "$zig_target" \
+        -O2 -fsanitize=undefined -fstack-protector-strong \
         -shared \
         -fPIC \
         -I /tmp/mosquitto-src/include \
