@@ -3,6 +3,7 @@
 //! The core depends on this synchronous interface so cache behavior remains
 //! isolated from the callback path.
 //!
+#![deny(unsafe_code)]
 use std::sync::Arc;
 use std::time::Duration;
 

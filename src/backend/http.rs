@@ -3,6 +3,7 @@
 //! This backend maps broker auth requests into the HTTP backend contract
 //! and delegates request encoding and response parsing to `http_client`.
 //!
+#![deny(unsafe_code)]
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{

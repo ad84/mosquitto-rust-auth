@@ -3,6 +3,7 @@
 //! Each backend is responsible only for translating a broker auth request into
 //! a grant, reject, or error result. The core handles all shared concerns.
 //!
+#![deny(unsafe_code)]
 pub mod files;
 pub mod http;
 pub mod jwt;

@@ -8,6 +8,7 @@
 //! HTTP `Authorization: Bearer <token>` header.  The remote server validates
 //! the JWT and responds with grant/reject.
 
+#![deny(unsafe_code)]
 use crate::config::RustAuthConfig;
 use crate::ffi;
 use crate::http_client::{

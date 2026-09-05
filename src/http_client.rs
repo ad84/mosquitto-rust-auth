@@ -4,6 +4,7 @@
 //! HTTP parameters. This module centralizes request construction, encoding, and
 //! response parsing so both backends follow the same transport contract.
 //!
+#![deny(unsafe_code)]
 use std::io::{self, Read};
 use std::time::Duration;
 

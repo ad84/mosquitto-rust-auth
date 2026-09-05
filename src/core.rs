@@ -3,6 +3,8 @@
 //! Backends only answer auth questions. The core owns the broker-facing state:
 //! callback admission during shutdown, result caching, log forwarding, and the
 //! opaque handle passed over the C ABI.
+
+#![deny(unsafe_code)]
 //!
 use std::ffi::CString;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -524,6 +526,7 @@ fn sha256_hex_bytes(input: &[u8]) -> String {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests {
     use super::*;
     use std::ffi::CString;

@@ -4,6 +4,7 @@
 //! auth requests without further file I/O. This preserves predictable callback
 //! latency at the cost of requiring a restart to pick up on-disk changes.
 //!
+#![deny(unsafe_code)]
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};
