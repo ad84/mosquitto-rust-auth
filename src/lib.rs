@@ -32,13 +32,12 @@ mod http_client;
 
 use core::RustAuthCoreHandle;
 
-use libc::{c_char, c_void};
+use libc::c_char;
 use std::panic::{self, AssertUnwindSafe};
 
 use crate::ffi::{
     MOSQ_ERR_INVAL, MOSQ_ERR_SUCCESS, rust_auth_auth_acl_request, rust_auth_auth_result,
-    rust_auth_auth_user_request, rust_auth_core_config, rust_auth_core_handle,
-    rust_auth_log_callback_fn, rust_auth_log_level,
+    rust_auth_auth_user_request, rust_auth_core_config, rust_auth_core_handle, rust_auth_log_level,
 };
 
 const RUST_AUTH_PLUGIN_VERSION_CSTR: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
@@ -129,28 +128,6 @@ pub unsafe extern "C" fn rust_auth_core_begin_shutdown(handle: *mut rust_auth_co
         };
 
         handle.begin_shutdown();
-    });
-}
-
-#[unsafe(no_mangle)]
-/// Replaces the broker log callback used for forwarding Rust log messages.
-///
-/// # Safety
-///
-/// `handle` must be null or a live pointer returned by `rust_auth_core_create`.
-/// When `callback` is `Some`, `userdata` must remain valid for every callback
-/// invocation that uses it.
-pub unsafe extern "C" fn rust_auth_core_set_log_callback(
-    handle: *mut rust_auth_core_handle,
-    callback: rust_auth_log_callback_fn,
-    userdata: *mut c_void,
-) {
-    ffi_catch_void(|| {
-        let Some(handle) = (unsafe { as_handle(handle) }) else {
-            return;
-        };
-
-        handle.set_log_callback(callback, userdata);
     });
 }
 
@@ -394,7 +371,6 @@ mod tests {
             acl_cache_seconds: 30,
             auth_jitter_seconds: 0,
             acl_jitter_seconds: 0,
-            cache_sweep_minutes: 5,
             cache_enabled: false,
             cache_refresh: false,
             cache_reset: false,
@@ -445,7 +421,6 @@ mod tests {
             acl_cache_seconds: 0,
             auth_jitter_seconds: 0,
             acl_jitter_seconds: 0,
-            cache_sweep_minutes: 0,
             cache_enabled: false,
             cache_refresh: false,
             cache_reset: false,

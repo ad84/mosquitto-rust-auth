@@ -45,8 +45,6 @@ pub struct RustAuthConfig {
     pub acl_cache_seconds: i32,
     pub auth_jitter_seconds: i32,
     pub acl_jitter_seconds: i32,
-    #[allow(dead_code)]
-    pub cache_sweep_minutes: i32,
     pub cache_enabled: bool,
     pub cache_refresh: bool,
     pub cache_reset: bool,
@@ -74,8 +72,6 @@ impl RustAuthConfig {
             acl_cache_seconds: sanitize_non_negative(config.acl_cache_seconds, 30),
             auth_jitter_seconds: sanitize_non_negative(config.auth_jitter_seconds, 0),
             acl_jitter_seconds: sanitize_non_negative(config.acl_jitter_seconds, 0),
-            cache_sweep_minutes: sanitize_non_negative(config.cache_sweep_minutes, 30)
-                .clamp(5, 120),
             cache_enabled: config.cache_enabled,
             cache_refresh: config.cache_refresh,
             cache_reset: config.cache_reset,
@@ -269,7 +265,6 @@ mod tests {
             acl_cache_seconds: 12,
             auth_jitter_seconds: -1,
             acl_jitter_seconds: 4,
-            cache_sweep_minutes: 999,
             cache_enabled: true,
             cache_refresh: false,
             cache_reset: false,
@@ -320,7 +315,6 @@ mod tests {
             acl_cache_seconds: 30,
             auth_jitter_seconds: 0,
             acl_jitter_seconds: 0,
-            cache_sweep_minutes: 30,
             cache_enabled: false,
             cache_refresh: false,
             cache_reset: false,
@@ -358,7 +352,6 @@ mod tests {
         assert_eq!(parsed.acl_cache_seconds, 12);
         assert_eq!(parsed.auth_jitter_seconds, 0);
         assert_eq!(parsed.acl_jitter_seconds, 4);
-        assert_eq!(parsed.cache_sweep_minutes, 120);
         assert_eq!(parsed.option("http_host"), Some("backend"));
         drop(strings);
     }

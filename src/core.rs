@@ -85,6 +85,7 @@ impl LogSink {
         }
     }
 
+    #[cfg(test)]
     fn set(&mut self, callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) {
         self.callback = callback;
         self.userdata.store(userdata, Ordering::Relaxed);
@@ -118,6 +119,7 @@ impl CoreLogger {
         }
     }
 
+    #[cfg(test)]
     fn set_log_callback(&self, callback: ffi::rust_auth_log_callback_fn, userdata: *mut c_void) {
         let mut sink = self.log_sink.lock().unwrap_or_else(|e| e.into_inner());
         sink.set(callback, userdata);
@@ -251,11 +253,13 @@ impl RustAuthCoreHandle {
         let acl_cache_seconds = parsed_config.acl_cache_seconds.max(0);
         let cache = build_cache_service(&parsed_config);
 
-        logger.log_text(
-            ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
-            "cache",
-            "the cache_sweep_minutes option is no longer used; Moka eviction policy handles expired entry removal internally",
-        );
+        if parsed_config.option("cache_sweep_minutes").is_some() {
+            logger.log_text(
+                ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_WARNING,
+                "cache",
+                "the cache_sweep_minutes option is deprecated and ignored; Moka eviction handles expiry internally",
+            );
+        }
         logger.log_text(
             ffi::rust_auth_log_level::RUST_AUTH_LOG_LEVEL_INFO,
             "cache",
@@ -396,6 +400,7 @@ impl RustAuthCoreHandle {
     }
 
     /// Updates the broker log sink used when `log_to_broker` is enabled.
+    #[cfg(test)]
     pub fn set_log_callback(
         &self,
         callback: ffi::rust_auth_log_callback_fn,

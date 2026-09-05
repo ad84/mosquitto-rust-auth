@@ -6,6 +6,7 @@
  * registers the right callbacks, and forwards decisions into the shared Rust
  * bridge core.
  */
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -339,8 +340,9 @@ static int rust_auth_parse_nonnegative_int(const char *value, int *parsed_out)
     return MOSQ_ERR_SUCCESS;
   }
 
+  errno = 0;
   parsed_value = strtol(value, &endptr, 10);
-  if (endptr == value || *endptr != '\0' || parsed_value < 0 || parsed_value > 65535) {
+  if (errno == ERANGE || endptr == value || *endptr != '\0' || parsed_value < 0 || parsed_value > 65535) {
     return MOSQ_ERR_INVAL;
   }
 
@@ -366,8 +368,9 @@ static int rust_auth_parse_timeout_ms(const char *value, int *timeout_out)
     return MOSQ_ERR_SUCCESS;
   }
 
+  errno = 0;
   parsed_timeout = strtol(value, &endptr, 10);
-  if (endptr == value || *endptr != '\0' || parsed_timeout <= 0 || parsed_timeout > 60000) {
+  if (errno == ERANGE || endptr == value || *endptr != '\0' || parsed_timeout <= 0 || parsed_timeout > 60000) {
     return MOSQ_ERR_INVAL;
   }
 
@@ -445,7 +448,7 @@ static const char *rust_auth_find_opt(const struct mosquitto_opt *options, int o
 {
   int i;
 
-  if (options == NULL || key == NULL) {
+  if (options == NULL || key == NULL || option_count < 0) {
     return NULL;
   }
 
@@ -458,13 +461,30 @@ static const char *rust_auth_find_opt(const struct mosquitto_opt *options, int o
   return NULL;
 }
 
-static bool rust_auth_opt_true(const char *value)
+static int rust_auth_parse_bool(const char *value, bool *out)
 {
-  if (value == NULL) {
-    return false;
+  if (out == NULL) {
+    return MOSQ_ERR_INVAL;
   }
 
-  return strcasecmp(value, "true") == 0 || strcmp(value, "1") == 0 || strcasecmp(value, "yes") == 0;
+  if (value == NULL || value[0] == '\0') {
+    *out = false;
+    return MOSQ_ERR_SUCCESS;
+  }
+
+  if (strcasecmp(value, "true") == 0 || strcmp(value, "1") == 0
+      || strcasecmp(value, "yes") == 0 || strcasecmp(value, "on") == 0) {
+    *out = true;
+    return MOSQ_ERR_SUCCESS;
+  }
+
+  if (strcasecmp(value, "false") == 0 || strcmp(value, "0") == 0
+      || strcasecmp(value, "no") == 0 || strcasecmp(value, "off") == 0) {
+    *out = false;
+    return MOSQ_ERR_SUCCESS;
+  }
+
+  return MOSQ_ERR_INVAL;
 }
 
 static const char *rust_auth_nullable_string(const char *value)
@@ -501,7 +521,6 @@ static int rust_auth_parse_core_config(
   const char *cache_enabled_opt;
   const char *cache_type_opt;
   const char *backends_opt;
-  const char *cache_sweep_minutes_opt;
   const char *shutdown_timeout_opt;
   const char *http_timeout_opt;
   const char *log_dest_opt;
@@ -517,14 +536,20 @@ static int rust_auth_parse_core_config(
   config->options = options;
   config->option_count = option_count;
   cache_enabled_opt = rust_auth_find_opt_with_alias(options, option_count, "cache", "rust_auth_cache");
-  config->cache_enabled = rust_auth_opt_true(cache_enabled_opt);
+  rc = rust_auth_parse_bool(cache_enabled_opt, &config->cache_enabled);
+  if (rc != MOSQ_ERR_SUCCESS) {
+    mosquitto_log_printf(
+        MOSQ_LOG_ERR,
+        "[plugin] invalid cache value '%s'; expected true|false|yes|no|on|off|1|0",
+        cache_enabled_opt != NULL ? cache_enabled_opt : "");
+    return MOSQ_ERR_INVAL;
+  }
   config->http_timeout_ms = RUST_AUTH_DEFAULT_HTTP_TIMEOUT_MS;
   config->shutdown_timeout_ms = RUST_AUTH_SHUTDOWN_DEFAULT_TIMEOUT_MS;
   config->auth_cache_seconds = 30;
   config->acl_cache_seconds = 30;
   config->auth_jitter_seconds = 0;
   config->acl_jitter_seconds = 0;
-  config->cache_sweep_minutes = 30;
   config->log_level = rust_auth_parse_log_level(rust_auth_find_opt_with_alias(options, option_count, "log_level", "rust_auth_log_level"));
   log_dest_opt = rust_auth_find_opt_with_alias(options, option_count, "log_dest", "rust_auth_log_dest");
   log_dest_valid = rust_auth_parse_log_dest(log_dest_opt, &config->log_to_broker, &config->log_to_stderr);
@@ -536,35 +561,50 @@ static int rust_auth_parse_core_config(
   }
   config->log_callback = NULL;
   config->log_callback_userdata = NULL;
-  config->cache_refresh = rust_auth_opt_true(
-      rust_auth_find_opt_with_alias(options, option_count, "cache_refresh", "rust_auth_cache_refresh"));
-  config->cache_reset = rust_auth_opt_true(
-      rust_auth_find_opt_with_alias(options, option_count, "cache_reset", "rust_auth_cache_reset"));
-
-  cache_sweep_minutes_opt = rust_auth_find_opt_with_alias(
-      options,
-      option_count,
-      "cache_sweep_minutes",
-      "rust_auth_cache_sweep_minutes");
-  rc = rust_auth_parse_nonnegative_int(cache_sweep_minutes_opt, &config->cache_sweep_minutes);
-  if (rc != MOSQ_ERR_SUCCESS) {
-    return rc;
+  config->cache_refresh = false;
+  {
+    const char *opt = rust_auth_find_opt_with_alias(options, option_count, "cache_refresh", "rust_auth_cache_refresh");
+    rc = rust_auth_parse_bool(opt, &config->cache_refresh);
+    if (rc != MOSQ_ERR_SUCCESS) {
+      mosquitto_log_printf(
+          MOSQ_LOG_ERR,
+          "[plugin] invalid cache_refresh value '%s'; expected true|false|yes|no|on|off|1|0",
+          opt != NULL ? opt : "");
+      return MOSQ_ERR_INVAL;
+    }
   }
-  if (config->cache_sweep_minutes < 5 || config->cache_sweep_minutes > 120) {
-    return MOSQ_ERR_INVAL;
+  config->cache_reset = false;
+  {
+    const char *opt = rust_auth_find_opt_with_alias(options, option_count, "cache_reset", "rust_auth_cache_reset");
+    rc = rust_auth_parse_bool(opt, &config->cache_reset);
+    if (rc != MOSQ_ERR_SUCCESS) {
+      mosquitto_log_printf(
+          MOSQ_LOG_ERR,
+          "[plugin] invalid cache_reset value '%s'; expected true|false|yes|no|on|off|1|0",
+          opt != NULL ? opt : "");
+      return MOSQ_ERR_INVAL;
+    }
   }
 
   http_timeout_opt = rust_auth_find_opt(options, option_count, "rust_auth_http_timeout_ms");
-  rc = rust_auth_parse_timeout_ms(http_timeout_opt, &config->http_timeout_ms);
-  if (rc != MOSQ_ERR_SUCCESS) {
-    return rc;
-  }
+rc = rust_auth_parse_timeout_ms(http_timeout_opt, &config->http_timeout_ms);
+      if (rc != MOSQ_ERR_SUCCESS) {
+        mosquitto_log_printf(
+            MOSQ_LOG_ERR,
+            "[plugin] invalid rust_auth_http_timeout_ms value '%s'; expected integer 1 through 60000",
+            http_timeout_opt != NULL ? http_timeout_opt : "");
+        return rc;
+      }
 
   shutdown_timeout_opt = rust_auth_find_opt(options, option_count, "rust_auth_shutdown_timeout_ms");
-  rc = rust_auth_parse_timeout_ms(shutdown_timeout_opt, &config->shutdown_timeout_ms);
-  if (rc != MOSQ_ERR_SUCCESS) {
-    return rc;
-  }
+rc = rust_auth_parse_timeout_ms(shutdown_timeout_opt, &config->shutdown_timeout_ms);
+      if (rc != MOSQ_ERR_SUCCESS) {
+        mosquitto_log_printf(
+            MOSQ_LOG_ERR,
+            "[plugin] invalid rust_auth_shutdown_timeout_ms value '%s'; expected integer 1 through 60000",
+            shutdown_timeout_opt != NULL ? shutdown_timeout_opt : "");
+        return rc;
+      }
 
   if (config->cache_enabled) {
     cache_type_opt = rust_auth_find_opt_with_alias(options, option_count, "cache_type", "rust_auth_cache_type");
@@ -575,12 +615,16 @@ static int rust_auth_parse_core_config(
       return MOSQ_ERR_INVAL;
     }
 
-    rc = rust_auth_parse_cache_seconds(
+rc = rust_auth_parse_cache_seconds(
         rust_auth_find_opt_with_alias(options, option_count, "auth_cache_seconds", "rust_auth_auth_cache_seconds"),
         &config->auth_cache_seconds);
-    if (rc != MOSQ_ERR_SUCCESS) {
-      return rc;
-    }
+      if (rc != MOSQ_ERR_SUCCESS) {
+        mosquitto_log_printf(
+            MOSQ_LOG_ERR,
+            "[plugin] invalid auth_cache_seconds value '%s'; expected non‑negative integer <= 65535",
+            rust_auth_find_opt_with_alias(options, option_count, "auth_cache_seconds", "rust_auth_auth_cache_seconds") != NULL ? rust_auth_find_opt_with_alias(options, option_count, "auth_cache_seconds", "rust_auth_auth_cache_seconds") : "");
+        return rc;
+      }
 
     rc = rust_auth_parse_cache_seconds(
         rust_auth_find_opt_with_alias(options, option_count, "acl_cache_seconds", "rust_auth_acl_cache_seconds"),
@@ -756,6 +800,23 @@ static int rust_auth_acl_callback(int event, void *event_data, void *user_data)
 
 MOSQUITTO_PLUGIN_DECLARE_VERSION(5);
 
+static void rust_auth_log_startup_line(rust_auth_core_handle *core, char *line, int len)
+{
+  if (len < 0) {
+    rust_auth_core_log(core, RUST_AUTH_LOG_LEVEL_WARNING, "plugin", "startup log line formatting failed");
+    return;
+  }
+
+  if ((size_t)len >= 256) {
+    line[252] = '.';
+    line[253] = '.';
+    line[254] = '.';
+    line[255] = '\0';
+  }
+
+  rust_auth_core_log(core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", line);
+}
+
 int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, struct mosquitto_opt *options, int option_count)
 {
   char backend_name[32];
@@ -819,6 +880,15 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
   if (plugin_version == NULL || plugin_version[0] == '\0') {
     plugin_version = "unknown";
   }
+
+  rc = mosquitto_plugin_set_info(identifier, config.plugin_name, plugin_version);
+  if (rc != MOSQ_ERR_SUCCESS) {
+    rust_auth_core_destroy(state->core);
+    state->core = NULL;
+    free(state);
+    return rc;
+  }
+
   rust_auth_backend_name_for_log(options, option_count, backend_name, sizeof(backend_name));
   callback_mode = rust_auth_callback_mode_name(register_basic_auth, register_acl);
 
@@ -829,9 +899,7 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
       plugin_version,
       (unsigned int)MOSQ_PLUGIN_VERSION,
       broker_version);
-  if (startup_log_len > 0 && (size_t)startup_log_len < sizeof(startup_log_line)) {
-    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", startup_log_line);
-  }
+  rust_auth_log_startup_line(state->core, startup_log_line, startup_log_len);
 
   startup_log_len = snprintf(
       startup_log_line,
@@ -841,9 +909,7 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
       callback_mode,
       rust_auth_log_level_name(config.log_level),
       rust_auth_log_dest_name(config.log_to_broker, config.log_to_stderr));
-  if (startup_log_len > 0 && (size_t)startup_log_len < sizeof(startup_log_line)) {
-    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", startup_log_line);
-  }
+  rust_auth_log_startup_line(state->core, startup_log_line, startup_log_len);
 
   startup_log_len = snprintf(
       startup_log_line,
@@ -856,9 +922,7 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
       config.acl_jitter_seconds,
       config.cache_refresh ? "true" : "false",
       config.shutdown_timeout_ms);
-  if (startup_log_len > 0 && (size_t)startup_log_len < sizeof(startup_log_line)) {
-    rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", startup_log_line);
-  }
+  rust_auth_log_startup_line(state->core, startup_log_line, startup_log_len);
 
   /* Registration is ordered so cleanup can unwind in reverse order if the
    * second callback fails after the first one succeeded.
@@ -898,7 +962,6 @@ int mosquitto_plugin_init(mosquitto_plugin_id_t *identifier, void **user_data, s
   state->identifier = identifier;
   *user_data = state;
 
-  mosquitto_plugin_set_info(identifier, config.plugin_name, NULL);
   return MOSQ_ERR_SUCCESS;
 }
 
@@ -912,18 +975,39 @@ int mosquitto_plugin_cleanup(void *user_data, struct mosquitto_opt *options, int
     return MOSQ_ERR_INVAL;
   }
 
+  /* Lifetime guarantee: the broker calls mosquitto_plugin_cleanup only after
+   * all listener threads have been stopped. In particular, the HTTP API
+   * listener (Mosquitto 2.1.2, compiled in when WITH_HTTP_API is enabled)
+   * dispatches auth/ACL callbacks from libmicrohttpd worker threads.
+   * Mosquitto's shutdown sequence in mosquitto.c calls listeners__stop()
+   * (which calls MHD_stop_daemon, a blocking call that joins all MHD worker
+   * threads) before plugin__unload_all() invokes this function. The reload
+   * path (plugin__handle_reload) only fires MOSQ_EVT_RELOAD callbacks and
+   * never calls plugin_cleanup_v5, so it is also safe.
+   *
+   * This guarantee has been verified against the inspected/default Mosquitto
+   * 2.1.2 release. Broader 2.1.x shutdown safety is not claimed without
+   * separate source verification.
+   *
+   * This means no callback can be executing concurrently with this cleanup
+   * function, so reading state->core and freeing state here is safe without
+   * additional synchronization. The begin_shutdown / destroy_wait drain
+   * mechanism in the Rust core is retained as defensive coverage; under
+   * normal shutdown, active_callbacks is already zero by the time
+   * destroy_wait runs.
+   */
   if (state != NULL) {
-    /* Stop accepting new broker callbacks before unregistering and destroying
-     * the core so in-flight work sees a consistent lifecycle state. Destroying
-     * the core performs the bounded wait for callbacks already inside Rust.
+    /* Mark the core as shutting down so any future callback admission (which
+     * should not occur given the lifetime guarantee above) is rejected, then
+     * unregister callbacks and destroy the core.
      */
     if (state->core != NULL) {
       rust_auth_core_log(state->core, RUST_AUTH_LOG_LEVEL_INFO, "plugin", "plugin cleanup begin");
       rust_auth_core_begin_shutdown(state->core);
     }
 
-    /* Unregister before destroying the core because Mosquitto may otherwise
-     * dispatch a callback that still points at this state.
+    /* Unregister callbacks so the broker's callback lists no longer reference
+     * this plugin's state or callback functions.
      */
     if (state->acl_registered && state->identifier != NULL) {
       mosquitto_callback_unregister(state->identifier, MOSQ_EVT_ACL_CHECK, rust_auth_acl_callback, NULL);

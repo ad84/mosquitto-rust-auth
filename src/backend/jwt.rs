@@ -301,7 +301,6 @@ mod tests {
             acl_cache_seconds: 30,
             auth_jitter_seconds: 0,
             acl_jitter_seconds: 0,
-            cache_sweep_minutes: 5,
             cache_enabled: false,
             cache_refresh: false,
             cache_reset: false,

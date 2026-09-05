@@ -109,7 +109,6 @@ pub struct rust_auth_core_config {
     pub acl_cache_seconds: c_int,
     pub auth_jitter_seconds: c_int,
     pub acl_jitter_seconds: c_int,
-    pub cache_sweep_minutes: c_int,
     pub cache_enabled: bool,
     pub cache_refresh: bool,
     pub cache_reset: bool,

@@ -126,7 +126,7 @@ Mosquitto plugin options in `mosquitto.conf` use the `auth_opt_` prefix. The nam
 
 Preferred names are listed below. For cache, log, and backend-specific settings, the Rust core also accepts `rust_auth_`-prefixed compatibility aliases such as `auth_opt_rust_auth_http_host`, but the unprefixed form wins when both are present. `backends` must be `auth_opt_backends`, and the explicit runtime override keys remain `auth_opt_rust_auth_register`, `auth_opt_rust_auth_http_timeout_ms`, and `auth_opt_rust_auth_shutdown_timeout_ms`.
 
-Boolean options treat `true`, `1`, and `yes` as enabled. Any other value is treated as false.
+Boolean options are parsed per‑option. Cache‑related booleans (`cache`, `cache_refresh`, `cache_reset`) accept only the strict set `true|false|yes|no|on|off|1|0` and cause init failure on any other value. Backend TLS booleans (`http_with_tls`, `jwt_with_tls`, etc.) use a permissive parser that treats `true`, `1`, and `yes` (case‑insensitive) as enabled and every other value as disabled, without failing init.
 
 ### Common Runtime Options
 
@@ -144,15 +144,15 @@ Boolean options treat `true`, `1`, and `yes` as enabled. Any other value is trea
 
 | Suffix | Required | Notes |
 | --- | --- | --- |
-| `cache` | no | Enables the in-memory auth and ACL decision cache. Default `false`. |
+| `cache` | no | Enables the in-memory auth and ACL decision cache. Default `false`. Accepted values (case-insensitive): `true`, `false`, `yes`, `no`, `on`, `off`, `1`, `0`. Any other non-empty value fails plugin init. |
 | `cache_type` | no | Only the in-memory path is implemented. `redis` is rejected during init. Leave this unset for the supported in-memory cache behavior. |
 | `auth_cache_seconds` | no | Auth decision TTL in seconds. Default `30`. Must be a non-negative integer. `0` disables storage for auth results. |
 | `acl_cache_seconds` | no | ACL decision TTL in seconds. Default `30`. Must be a non-negative integer. `0` disables storage for ACL results. |
 | `auth_jitter_seconds` | no | Optional auth TTL jitter in seconds. Default `0`. Must be non-negative and is clamped so it never exceeds `auth_cache_seconds`. |
 | `acl_jitter_seconds` | no | Optional ACL TTL jitter in seconds. Default `0`. Must be non-negative and is clamped so it never exceeds `acl_cache_seconds`. |
-| `cache_refresh` | no | Refreshes cache expiry on hit. Default `false`. |
-| `cache_reset` | no | Parsed for cache parity. The runtime already starts with an empty in-memory cache when the handle is created, so enabling this does not currently change persisted state across process start. Default `false`. |
-| `cache_sweep_minutes` | no | Accepted for compatibility and validated in range `5`–`120`; invalid values fail plugin init. The current Moka-backed in-memory cache does not use this value for expiration behavior. |
+| `cache_refresh` | no | Refreshes cache expiry on hit. Default `false`. Accepted values: same boolean set as `cache`. |
+| `cache_reset` | no | Parsed for cache parity. The runtime already starts with an empty in-memory cache when the handle is created, so enabling this does not currently change persisted state across process start. Default `false`. Accepted values: same boolean set as `cache`. |
+| `cache_sweep_minutes` | no | Deprecated compatibility option. The value is ignored; Moka eviction handles expiry internally. Supplying this option emits a startup warning. Any value is accepted without validation. |
 
 Cache semantics:
 

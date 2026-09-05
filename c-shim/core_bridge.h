@@ -58,7 +58,6 @@ typedef struct rust_auth_core_config {
   int acl_cache_seconds;
   int auth_jitter_seconds;
   int acl_jitter_seconds;
-  int cache_sweep_minutes;
 
   /* Global runtime toggles. */
   bool cache_enabled;
@@ -103,10 +102,6 @@ void rust_auth_core_begin_shutdown(rust_auth_core_handle *handle);
 /* Core lifecycle: create once during plugin init, answer auth queries during
  * callback execution, destroy during plugin cleanup.
  */
-void rust_auth_core_set_log_callback(
-  rust_auth_core_handle *handle,
-  rust_auth_log_callback_fn callback,
-  void *userdata);
 void rust_auth_core_log(
   rust_auth_core_handle *handle,
   rust_auth_log_level level,
