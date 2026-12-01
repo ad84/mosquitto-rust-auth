@@ -24,3 +24,8 @@ node_modules/
 mqtt-tests/node_modules/
 arm64/artifacts/
 mosquitto-rust-auth-broker-*.tar
+
+# Local editor and agent tooling
+.vscode/
+.codewhale/
+.agents/

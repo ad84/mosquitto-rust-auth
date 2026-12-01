@@ -12,6 +12,50 @@ The plugin supports one backend per plugin instance:
 Authentication and ACL decisions can be cached in memory with independent
 TTLs. Backend failures fail closed.
 
+## Why this exists
+
+[mosquitto-go-auth](https://github.com/iegomez/mosquitto-go-auth) has been the
+go-to auth plugin for Mosquitto, and it is now archived. I relied on it, and
+rather than keep running an unmaintained plugin inside the broker, I wanted a
+replacement covering the backends I actually use: password files, HTTP, and
+JWT.
+
+## How it was built
+
+This project is also an experiment. I'm a Go and TypeScript developer, not a
+Rust developer, and I wanted to see whether AI-assisted, test-driven
+development could produce a security-sensitive, production-quality component in
+a language I barely knew.
+
+The approach:
+
+- **Tests first.** Behaviour was pinned down with unit tests and a Docker
+  integration matrix (plain, TLS, mTLS, WebSockets, cache, and each backend)
+  before and during implementation, so correctness never depended on my Rust
+  intuition.
+- **Guardrails over trust.** `unsafe` is denied everywhere except the FFI
+  boundary modules. Every unsafe operation carries a `// SAFETY:` justification,
+  `make audit` runs rustfmt, Clippy with warnings denied, the tests, and an
+  unsafe-code audit script, and release builds keep overflow checks on.
+- **Code that explains itself.** Comments focus on *why*: ownership,
+  concurrency, shutdown ordering, and what crosses the C boundary. A developer
+  coming from Go or TypeScript can follow the design without already knowing
+  Rust.
+- **Run for real.** Earlier versions ran in a staging environment for nearly
+  six months as a drop-in replacement for mosquitto-go-auth, until that setup
+  moved to a managed MQTT broker.
+
+## Status
+
+The current version reworks configuration into its own standalone format
+rather than mirroring mosquitto-go-auth's. It passes the full unit and
+integration test suite, but unlike earlier versions it has not been run under
+real-world load. Test it in your own environment before relying on it.
+
+AI wrote much of the Rust. I set the design, the tests, the constraints, and
+reviewed what went in. [`AGENTS.md`](AGENTS.md) holds the working rules the
+coding agents followed.
+
 ## Build and test
 
 The local build requires Rust, Zig, `cargo-zigbuild`, and Mosquitto development
@@ -379,3 +423,7 @@ More usage details are in [`playground/README.md`](playground/README.md).
 - Passwords are hashed before they are included in cache keys.
 - Debug logging redacts bearer tokens, but it can include request metadata and
   payload previews. Use `info` or a higher level in production.
+
+## License
+
+Released under the [MIT License](LICENSE).

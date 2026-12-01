@@ -23,6 +23,11 @@ if [ "$#" -ge 2 ] && [ -n "$2" ]; then
   remote_base="$2"
 fi
 
+if [ -z "$ssh_target" ]; then
+  echo "[arm64-sync] no target host: pass user@host as the first argument or set PI_SSH_TARGET" >&2
+  exit 1
+fi
+
 ssh_opts="-p $ssh_port"
 if [ -n "$ssh_key" ]; then
   ssh_opts="$ssh_opts -i $ssh_key"
