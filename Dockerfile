@@ -108,7 +108,7 @@ ARG IMAGE_VERSION
 ARG VCS_REF
 
 LABEL org.opencontainers.image.title="mosquitto-rust-auth" \
-    org.opencontainers.image.description="Mosquitto authentication and authorization plugin written in Rust" \
+    org.opencontainers.image.description="Mosquitto v5 authentication and authorization plugin (C shim, Rust core)" \
     org.opencontainers.image.source="https://github.com/ad84/mosquitto-rust-auth" \
     org.opencontainers.image.licenses="MIT" \
     org.opencontainers.image.version="$IMAGE_VERSION" \

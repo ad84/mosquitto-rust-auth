@@ -4,7 +4,7 @@
 
 The Rust 2024 crate lives in `src/`. `lib.rs` exposes the C ABI, `core.rs` coordinates lifecycle and caching, `config.rs` parses broker options, and `backend/` contains the files, HTTP, and remote JWT implementations. Keep raw FFI types in `ffi.rs` and the Mosquitto-facing bridge in `c-shim/`. Build support is in `build.rs` and `scripts/`.
 
-Container integration fixtures and scenarios live in `docker-tests/`; JavaScript MQTT checks are in `mqtt-tests/`. Reusable configuration and credential fixtures belong in `test-assets/`. `playground/` is the local Docker Compose demo, while design and migration notes live in `docs/` and the future API contract in `proto/`.
+Container integration fixtures and scenarios live in `docker-tests/`; JavaScript MQTT checks are in `mqtt-tests/`. Reusable configuration and credential fixtures belong in `test-assets/`. `playground/` is the local Docker Compose demo, and maintainer notes live in `docs/`.
 
 ## Build, Test, and Development Commands
 

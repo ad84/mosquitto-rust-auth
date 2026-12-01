@@ -1,429 +1,357 @@
 # mosquitto-rust-auth
 
-A Mosquitto 2.x authentication and authorization plugin written in Rust, with
-a small C shim at the broker ABI boundary.
+An authentication and authorization plugin for
+[Mosquitto](https://mosquitto.org/) 2.x. A small C layer implements
+Mosquitto's current (v5) plugin API, and the authentication logic itself is
+written in Rust.
 
-The plugin supports one backend per plugin instance:
+It checks MQTT logins and topic access against one of three backends:
 
-- `files`: bcrypt or Argon2id password files and Mosquitto-style ACL files
-- `http`: username/password and ACL decisions from an HTTP service
-- `jwt`: bearer-token forwarding to an HTTP authorization service
+- **files**: a password file (bcrypt or Argon2id) and a Mosquitto-style ACL file
+- **http**: your own HTTP service decides each login and topic check
+- **jwt**: the MQTT username carries a bearer token, forwarded to your HTTP
+  service for each decision
 
-Authentication and ACL decisions can be cached in memory with independent
-TTLs. Backend failures fail closed.
+Decisions can be cached in memory. Any backend error denies access.
 
 ## Why this exists
 
-[mosquitto-go-auth](https://github.com/iegomez/mosquitto-go-auth) has been the
-go-to auth plugin for Mosquitto, and it is now archived. I relied on it, and
-rather than keep running an unmaintained plugin inside the broker, I wanted a
-replacement covering the backends I actually use: password files, HTTP, and
+[mosquitto-go-auth](https://github.com/iegomez/mosquitto-go-auth) was the
+go-to auth plugin for Mosquitto, and it is now archived. I depended on it, and
+I didn't want to keep an unmaintained plugin running inside the broker, so I
+built a replacement for the backends I actually use: password files, HTTP, and
 JWT.
 
-## How it was built
+It is not a drop-in replacement. mosquitto-go-auth uses Mosquitto's older v4
+auth plugin interface and runs a Go runtime inside the broker. This plugin is
+built on the v5 API instead. Option names are similar, but the configuration is
+its own format, and unknown options stop the broker at startup rather than
+being silently ignored.
 
-This project is also an experiment. I'm a Go and TypeScript developer, not a
-Rust developer, and I wanted to see whether AI-assisted, test-driven
-development could produce a security-sensitive, production-quality component in
-a language I barely knew.
+## How it works
 
-The approach:
+The plugin is one shared object (`mosquitto-rust-auth.so`) built from two
+layers:
 
-- **Tests first.** Behaviour was pinned down with unit tests and a Docker
-  integration matrix (plain, TLS, mTLS, WebSockets, cache, and each backend)
-  before and during implementation, so correctness never depended on my Rust
-  intuition.
-- **Guardrails over trust.** `unsafe` is denied everywhere except the FFI
-  boundary modules. Every unsafe operation carries a `// SAFETY:` justification,
-  `make audit` runs rustfmt, Clippy with warnings denied, the tests, and an
-  unsafe-code audit script, and release builds keep overflow checks on.
-- **Code that explains itself.** Comments focus on *why*: ownership,
-  concurrency, shutdown ordering, and what crosses the C boundary. A developer
-  coming from Go or TypeScript can follow the design without already knowing
-  Rust.
-- **Run for real.** Earlier versions ran in a staging environment for nearly
-  six months as a drop-in replacement for mosquitto-go-auth, until that setup
-  moved to a managed MQTT broker.
+- **C shim** ([`c-shim/`](c-shim)): implements the Mosquitto v5 plugin entry
+  points (`mosquitto_plugin_version`, `mosquitto_plugin_init`,
+  `mosquitto_plugin_cleanup`). It parses the plugin options, registers for the
+  broker's `MOSQ_EVT_BASIC_AUTH` and `MOSQ_EVT_ACL_CHECK` events, and passes
+  each event into Rust. It also blocks new checks once shutdown begins, so the
+  Rust core is never freed while a check is still running. Keeping this layer
+  in C means the broker ABI is used exactly as Mosquitto's own headers define
+  it.
+- **Rust core** ([`src/`](src)): the backends, decision cache, HTTP client, and
+  password hashing. It sits behind a narrow C interface
+  ([`core_bridge.h`](c-shim/core_bridge.h)), and that boundary is the only
+  place `unsafe` Rust is allowed.
+
+Mosquitto calls into C, C calls into Rust, and Rust returns grant, deny, or
+error, which C translates back into a Mosquitto result code.
 
 ## Status
 
-The current version reworks configuration into its own standalone format
-rather than mirroring mosquitto-go-auth's. It passes the full unit and
-integration test suite, but unlike earlier versions it has not been run under
-real-world load. Test it in your own environment before relying on it.
+Early, but tested. Builds target Mosquitto 2.1.2, which is also the version
+the shutdown handling has been checked against. The full unit and Docker
+integration suites pass, covering every backend, caching, broker TLS and mTLS,
+WebSockets, and backend failures. Earlier versions ran in a staging environment
+for nearly six months as a replacement for mosquitto-go-auth. The current
+version has not yet run under real-world load, so test it in your own
+environment before relying on it.
 
-AI wrote much of the Rust. I set the design, the tests, the constraints, and
-reviewed what went in. [`AGENTS.md`](AGENTS.md) holds the working rules the
-coding agents followed.
+## Quick start (Docker)
 
-## Build and test
+The image is the official `eclipse-mosquitto` Alpine image with the plugin
+installed at `/mosquitto/mosquitto-rust-auth.so`. Its
+[`mosquitto.conf`](docker/mosquitto.conf) disables anonymous access and loads
+every file in `/mosquitto/config/conf.d`, so you only need to supply the plugin
+configuration.
 
-The local build requires Rust, Zig, `cargo-zigbuild`, and Mosquitto development
-headers.
+Create `conf.d/auth.conf`:
+
+```conf
+plugin /mosquitto/mosquitto-rust-auth.so
+
+plugin_opt_backend files
+plugin_opt_files_hasher bcrypt
+plugin_opt_files_password_path /mosquitto/config/auth/passwords
+plugin_opt_files_acl_path /mosquitto/config/auth/acls
+```
+
+Create a user (`htpasswd` is in the `apache2-utils` / `httpd-tools` package):
+
+```sh
+mkdir -p auth
+htpasswd -nbBC 12 alice 'a-strong-password' > auth/passwords
+```
+
+Create `auth/acls`:
+
+```text
+user alice
+topic readwrite sensors/#
+```
+
+Run the broker:
+
+```sh
+docker run --rm -p 1883:1883 \
+  -v "$PWD/conf.d:/mosquitto/config/conf.d:ro" \
+  -v "$PWD/auth:/mosquitto/config/auth:ro" \
+  ad84/mosquitto-rust-auth:latest
+```
+
+Images are built for `linux/amd64`, `linux/arm64`, and `linux/arm/v6`. To build
+the image yourself, run `make docker-broker`. See
+[docs/container-images.md](docs/container-images.md) for multi-platform and
+Podman builds.
+
+## Using the plugin with an existing Mosquitto
+
+Build the shared object from source. You need:
+
+- Rust 1.95 or newer
+- [Zig](https://ziglang.org/) and `cargo-zigbuild`
+  (`cargo install --locked cargo-zigbuild`)
+- cJSON headers (`libcjson-dev` on Debian/Ubuntu, `cjson-dev` on Alpine)
+- `wget` or `curl`, to fetch the Mosquitto headers
 
 ```sh
 make
-make test
-make audit
 ```
 
-`make` produces a Mosquitto plugin shared object. The build selects a GNU target
-on Debian/Ubuntu and a musl target on Alpine. To inspect the selected target:
+The plugin is written to
+`target/<rust-target>/release/mosquitto-rust-auth.so`. Run `make build-config`
+to see the exact target and path without building. The build targets glibc on
+most Linux hosts and musl on Alpine. Set `MOSQUITTO_RUST_AUTH_TARGET_LIBC=musl`
+or `gnu` to override this.
 
-```sh
-make build-config
-```
+Copy the `.so` onto the broker host and load it with a `plugin` line.
 
-To build the Alpine broker image:
+## Configuration
 
-```sh
-make docker-broker
-docker run --rm -p 1883:1883 mosquitto-rust-auth:dev
-```
+Load the plugin with `plugin <path>` and set each option below as
+`plugin_opt_<name> <value>`. The legacy `auth_plugin` / `auth_opt_<name>` form
+also works. Each plugin instance uses exactly one backend.
 
-Set `CONTAINER_CLI=podman` on the Make command to build with Podman. The image
-contains the broker and plugin but no authentication backend configuration;
-mount a Mosquitto configuration under `/mosquitto/config` before using it.
+### General
 
-### Podman and MikroTik ARM64
-
-Build an OCI-format ARM64 broker image with Podman:
-
-```sh
-make podman-build
-podman image inspect mosquitto-rust-auth:arm64 \
-  --format 'architecture={{.Architecture}} os={{.Os}}'
-```
-
-Override `PODMAN_IMAGE` to choose another local name. The target always builds
-`linux/arm64`, matching ARM64 MikroTik routers that support OCI containers.
-
-### Public multi-platform image
-
-The publishing targets default to `docker.io/ad84/mosquitto-rust-auth` and read
-the image version from the `[package]` version in `Cargo.toml`. Before the first
-publish, create that Docker Hub repository as public and ensure Docker Desktop
-is signed in to the `ad84` account.
-
-Build the complete image index as a local OCI archive without publishing it:
-
-```sh
-make docker-multiarch
-```
-
-The archive is written to `target/mosquitto-rust-auth-<version>.oci.tar`. It
-contains `linux/amd64`, `linux/arm64`, and `linux/arm/v6`. The official
-Mosquitto image publishes 32-bit ARM as ARMv6; that image also runs on ARMv7
-hardware.
-
-After verifying the archive, publish the versioned tag and update `latest` in
-one command:
-
-```sh
-make docker-publish
-docker buildx imagetools inspect docker.io/ad84/mosquitto-rust-auth:latest
-```
-
-For version `0.1.1`, this pushes `ad84/mosquitto-rust-auth:0.1.1` and
-`ad84/mosquitto-rust-auth:latest`. Override `DOCKERHUB_IMAGE`, `IMAGE_VERSION`,
-`IMAGE_PLATFORMS`, `OCI_ARCHIVE`, or `VCS_REF` on the Make command when needed.
-Publishing is deliberately manual and `make docker-multiarch` never pushes.
-
-Pull the public image with either Docker or Podman:
-
-```sh
-docker pull ad84/mosquitto-rust-auth:latest
-podman pull docker.io/ad84/mosquitto-rust-auth:latest
-```
-
-The published image does not contain authentication credentials or a selected
-backend. Mount the required Mosquitto configuration and credential files under
-`/mosquitto/config` before deployment.
-
-## Minimal configuration
-
-Mosquitto passes plugin settings with an `auth_opt_` prefix. The plugin accepts
-only the options documented here; unknown options fail plugin initialization.
-
-```conf
-auth_plugin /mosquitto/mosquitto-rust-auth.so
-
-auth_opt_backend files
-auth_opt_files_password_path /etc/mosquitto/auth/passwords
-auth_opt_files_acl_path /etc/mosquitto/auth/acls
-auth_opt_files_hasher bcrypt
-```
-
-See the runnable configurations in [`docker-tests/conf.d`](docker-tests/conf.d)
-and the self-contained files fixture in
-[`test-assets/files-backend`](test-assets/files-backend).
-
-## Common options
-
-| Option suffix | Default | Description |
+| Option | Default | Description |
 | --- | --- | --- |
-| `backend` | required | One of `files`, `http`, or `jwt`. |
-| `register` | `user,acl` | Broker callbacks to register: `user`, `acl`, or `user,acl`. |
-| `http_timeout_ms` | `5000` | HTTP/JWT request timeout, from `1` to `60000` milliseconds. |
-| `shutdown_timeout_ms` | `1000` | Maximum callback drain time during shutdown, from `1` to `60000` milliseconds. |
-| `log_level` | `info` | `debug`, `info`, `notice`, `warn`, `warning`, `error`, or `err`. |
+| `backend` | required | `files`, `http`, or `jwt`. |
+| `register` | `user,acl` | Which checks this plugin handles: `user`, `acl`, or `user,acl`. |
+| `http_timeout_ms` | `5000` | HTTP and JWT request timeout, `1` to `60000`. |
+| `shutdown_timeout_ms` | `1000` | Time to let in-flight checks finish at shutdown, `1` to `60000`. |
+| `log_level` | `info` | `debug`, `info`, `notice`, `warn`, or `error`. |
 | `log_dest` | `broker` | `broker`, `stderr`, or `both`. |
 
-Boolean values accept `true`, `false`, `yes`, `no`, `on`, `off`, `1`, and `0`
-(case-insensitive).
+Booleans accept `true`/`false`, `yes`/`no`, `on`/`off`, or `1`/`0`.
 
-## Cache options
+### Caching
 
-The cache is process-local and starts empty whenever the plugin starts. Moka
-handles expiration internally; there is no cache type, reset, or sweep setting.
+The cache lives in memory and starts empty each time the broker starts.
 
-| Option suffix | Default | Description |
+| Option | Default | Description |
 | --- | --- | --- |
-| `cache` | `false` | Enable auth and ACL decision caching. |
-| `auth_cache_seconds` | `30` | Authentication result TTL; `0` disables auth result storage. |
-| `acl_cache_seconds` | `30` | ACL result TTL; `0` disables ACL result storage. |
-| `auth_jitter_seconds` | `0` | Authentication TTL jitter, clamped to its TTL. |
-| `acl_jitter_seconds` | `0` | ACL TTL jitter, clamped to its TTL. |
-| `cache_refresh` | `false` | Extend an entry's expiry when it is read. |
+| `cache` | `false` | Cache login and ACL decisions. |
+| `auth_cache_seconds` | `30` | How long to keep a login decision. `0` disables login caching. |
+| `acl_cache_seconds` | `30` | How long to keep an ACL decision. `0` disables ACL caching. |
+| `auth_jitter_seconds` | `0` | Random extra lifetime per login entry, capped at its TTL. |
+| `acl_jitter_seconds` | `0` | Random extra lifetime per ACL entry, capped at its TTL. |
+| `cache_refresh` | `false` | Reset an entry's expiry each time it is used. |
 
-Granted and rejected decisions are cached. Internal errors are never cached.
-Each cache bucket is limited to 65,536 entries.
+Both grants and denials are cached; backend errors never are. Each cache holds
+up to 65,536 entries.
 
-## Files backend
+### Files backend
 
 ```conf
-auth_opt_backend files
-auth_opt_files_password_path /etc/mosquitto/auth/passwords
-auth_opt_files_acl_path /etc/mosquitto/auth/acls
-auth_opt_files_hasher argon2id
+plugin_opt_backend files
+plugin_opt_files_hasher argon2id
+plugin_opt_files_password_path /etc/mosquitto/auth/passwords
+plugin_opt_files_acl_path /etc/mosquitto/auth/acls
 ```
 
-| Option suffix | Required | Description |
-| --- | --- | --- |
-| `files_password_path` | for user auth | Mosquitto password file path. |
-| `files_acl_path` | for ACL checks | Mosquitto ACL file path. |
-| `files_hasher` | with a password file | `bcrypt` or `argon2id`. |
+| Option | Description |
+| --- | --- |
+| `files_password_path` | Password file. Needed to check logins. |
+| `files_acl_path` | ACL file. Needed to check topic access. |
+| `files_hasher` | `bcrypt` or `argon2id`. Required with a password file. |
 
-At least one file path is required. Use `auth_opt_register acl` for an ACL-only
-instance. Password and ACL files are loaded at startup; restart the broker after
-changing them.
+At least one of the two files is required. Without an ACL file every topic is
+allowed. Without a password file, set `plugin_opt_register acl` so another
+mechanism (such as broker mTLS) handles logins. Both files are read at startup;
+restart the broker after changing them.
 
-## HTTP backend
+**Password file.** One `username:hash` line per user. `#` starts a comment.
+
+- bcrypt: `htpasswd -nbBC 12 alice 'password'`
+- Argon2id: a PHC string such as `$argon2id$v=19$m=19456,t=2,p=1$...`, for
+  example from `echo -n 'password' | argon2 "$(openssl rand -hex 16)" -id -e`
+
+Hashes from `mosquitto_passwd` (`$7$`, PBKDF2) are **not** supported.
+
+**ACL file.** Mosquitto's `acl_file` syntax:
+
+```text
+# Global rules apply to everyone
+topic read public/#
+pattern readwrite devices/%u/#
+
+user alice
+topic readwrite sensors/#
+topic deny sensors/secret
+```
+
+- `topic [read|write|readwrite|subscribe|deny] <topic>`: access is `readwrite`
+  if omitted. Rules before the first `user` line are global.
+- `user <name>`: the following `topic` rules apply only to that user.
+- `pattern [access] <topic>`: always global; `%u` becomes the username and `%c`
+  the client ID.
+- A matching `deny` always wins. A user's own rules are checked first, then the
+  global rules. Anything not granted is denied.
+- `read` also allows subscribing, except to a bare `#`.
+- `pattern` rules never match a username or client ID that contains `+` or
+  `#`.
+
+### HTTP backend
 
 ```conf
-auth_opt_backend http
-auth_opt_http_host auth-service
-auth_opt_http_port 8080
-auth_opt_http_getuser_uri /auth/user
-auth_opt_http_aclcheck_uri /auth/acl
-auth_opt_http_response_mode json
-auth_opt_http_params_mode json
-auth_opt_http_method POST
+plugin_opt_backend http
+plugin_opt_http_host auth-service
+plugin_opt_http_port 8080
+plugin_opt_http_getuser_uri /auth/user
+plugin_opt_http_aclcheck_uri /auth/acl
+plugin_opt_http_response_mode json
 ```
 
-| Option suffix | Default | Description |
+| Option | Default | Description |
 | --- | --- | --- |
 | `http_host` | required | Service host name. |
 | `http_port` | required | Service port. |
-| `http_getuser_uri` | required | User authentication endpoint path. |
-| `http_aclcheck_uri` | required | ACL endpoint path. |
-| `http_superuser_uri` | unset | Optional endpoint checked before the ACL endpoint. |
-| `http_response_mode` | `status` | `status`, `text`, or `json`. |
-| `http_params_mode` | `json` | `json` or `form`. |
-| `http_method` | `POST` | `POST`, `GET`, or `PUT`. |
-| `http_user_agent` | broker-derived | Outbound User-Agent override. |
+| `http_getuser_uri` | required | Login check path. |
+| `http_aclcheck_uri` | required | ACL check path. |
+| `http_superuser_uri` | unset | Optional path checked before each ACL check. |
+| `http_response_mode` | `status` | `status`, `text`, or `json` (see below). |
+| `http_params_mode` | `json` | Request body format: `json` or `form`. |
+| `http_method` | `POST` | `POST`, `PUT`, or `GET`. |
+| `http_user_agent` | `mosquitto-<version>` | `User-Agent` header value. |
 | `http_with_tls` | `false` | Use HTTPS. |
-| `http_verify_peer` | `false` | Verify the HTTPS peer certificate. |
+| `http_verify_peer` | `false` | Verify the service's TLS certificate. |
 
-For production HTTPS, enable both `http_with_tls` and `http_verify_peer`.
+> **Outside a test setup, set `http_with_tls` and `http_verify_peer` together.**
+> `http_verify_peer` is off by default, so HTTPS on its own does not check who
+> you are talking to.
 
-### HTTP request parameters
-
-`http_params_mode` controls how callback parameters are encoded in the request
-body:
-
-- `json` sends `Content-Type: application/json`. The ACL `acc` field is a JSON
-  number; all other fields are strings.
-- `form` sends `Content-Type: application/x-www-form-urlencoded`. Values are
-  percent-encoded. Form mode supports `POST` and `PUT`; using it with `GET`
-  fails the authorization request closed.
-
-The selected `http_method` is used for every HTTP endpoint. JSON bodies are
-also sent with `GET`, although `POST` is the recommended choice unless the
-service explicitly accepts GET request bodies.
-
-User authentication sends:
+**Requests.** A login check sends:
 
 ```json
-{
-  "username": "alice",
-  "password": "secret",
-  "clientid": "device-01"
-}
+{"username": "alice", "password": "secret", "clientid": "device-01"}
 ```
 
-The equivalent form body is:
-
-```text
-username=alice&password=secret&clientid=device-01
-```
-
-An ACL check sends the username, client ID, topic, and Mosquitto access value:
+An ACL check sends:
 
 ```json
-{
-  "username": "alice",
-  "clientid": "device-01",
-  "topic": "sensors/temperature",
-  "acc": 2
-}
+{"username": "alice", "clientid": "device-01", "topic": "sensors/temp", "acc": 2}
 ```
 
-Common `acc` values are `1` for read, `2` for write, `3` for read/write, and `4`
-for subscribe.
+`acc` is the Mosquitto access type: `1` read, `2` write, `4` subscribe.
+In `form` mode the same fields are sent URL-encoded
+(`username=alice&password=secret&clientid=device-01`). Form mode needs `POST`
+or `PUT`.
 
-### HTTP responses
+**Responses.** For a `2xx` response:
 
-`http_response_mode` controls how a successful HTTP response is interpreted:
+- `status`: access is granted. The body is ignored.
+- `text`: access is granted only if the body is exactly `ok`.
+- `json`: the body must be `{"ok": true}` (grant) or `{"ok": false}` (deny).
 
-- `status`: any `2xx` response grants access; its body is ignored.
-- `text`: a `2xx` response grants access only when its complete body is exactly
-  `ok` (lowercase, with no whitespace or newline).
-- `json`: a `2xx` response must contain a top-level boolean `ok`, such as
-  `{"ok":true}` to grant or `{"ok":false}` to reject.
+A `3xx` or `4xx` response denies access. A `5xx`, timeout, connection failure,
+unreadable body, or JSON without a boolean `ok` is a backend error, which also
+denies access but is never cached.
 
-For every response mode, `3xx` and `4xx` responses reject access. A `5xx`
-response, transport failure, unreadable body, malformed JSON, or missing JSON
-`ok` field is treated as a backend error and fails closed.
+**Superusers.** If `plugin_opt_http_superuser_uri` is set, every ACL check first
+sends `{"username": "alice"}` to it. A grant allows the request straight away; a
+denial falls through to the normal ACL check.
 
-### HTTP User-Agent and superuser checks
+### JWT backend
 
-`http_user_agent` sets the HTTP `User-Agent` header on every auth, superuser,
-and ACL request. If it is unset, the plugin uses `mosquitto-<broker-version>`
-when the broker version is available, otherwise `mosquitto`. Control characters
-are removed from configured values; an empty value falls back to the default.
-For example, `auth_opt_http_user_agent edge-broker/1.0` sends
-`User-Agent: edge-broker/1.0`.
-
-When `http_superuser_uri` is configured, each ACL check first sends that
-endpoint the username only:
-
-```json
-{"username":"alice"}
-```
-
-A granted superuser response grants the ACL request immediately. A normal
-rejection continues to `http_aclcheck_uri`; a backend error stops processing
-and denies access. The superuser endpoint uses the same method, parameter mode,
-response mode, TLS settings, timeout, and User-Agent as the other HTTP
-endpoints.
-
-## JWT backend
-
-The MQTT username is treated as a bearer token and forwarded to the configured
-service. Full tokens are never written to debug logs.
+Clients send a token as their MQTT username; the password is ignored. The
+plugin does not validate the token itself. It forwards it as
+`Authorization: Bearer <token>` to your service, which makes the decision.
+Tokens are never written to the logs.
 
 ```conf
-auth_opt_backend jwt
-auth_opt_jwt_host auth-service
-auth_opt_jwt_port 8080
-auth_opt_jwt_getuser_uri /jwt/user
-auth_opt_jwt_aclcheck_uri /jwt/acl
-auth_opt_jwt_response_mode json
-auth_opt_jwt_params_mode json
-auth_opt_jwt_method POST
+plugin_opt_backend jwt
+plugin_opt_jwt_host auth-service
+plugin_opt_jwt_port 8080
+plugin_opt_jwt_getuser_uri /jwt/user
+plugin_opt_jwt_aclcheck_uri /jwt/acl
+plugin_opt_jwt_response_mode json
 ```
 
-| Option suffix | Default | Description |
-| --- | --- | --- |
-| `jwt_host` | required | Service host name. |
-| `jwt_port` | required | Service port. |
-| `jwt_getuser_uri` | required | Token authentication endpoint path. |
-| `jwt_aclcheck_uri` | required | ACL endpoint path. |
-| `jwt_superuser_uri` | unset | Optional endpoint checked before the ACL endpoint. |
-| `jwt_response_mode` | `status` | `status`, `text`, or `json`. |
-| `jwt_params_mode` | `json` | `json` or `form`. |
-| `jwt_method` | `POST` | `POST`, `GET`, or `PUT`. |
-| `jwt_user_agent` | broker-derived | Outbound User-Agent override. |
-| `jwt_with_tls` | `false` | Use HTTPS. |
-| `jwt_verify_peer` | `false` | Verify the HTTPS peer certificate. |
+The options match the HTTP backend's, with `jwt_` in place of `http_`:
+`jwt_host`, `jwt_port`, `jwt_getuser_uri`, `jwt_aclcheck_uri`,
+`jwt_superuser_uri`, `jwt_response_mode`, `jwt_params_mode`, `jwt_method`,
+`jwt_user_agent`, `jwt_with_tls`, and `jwt_verify_peer`. Defaults and response
+handling are the same, and so is the TLS warning.
 
-For production HTTPS, enable both `jwt_with_tls` and `jwt_verify_peer`.
+What differs is the request body, because identity comes from the token:
 
-### JWT requests and responses
+- Login and superuser checks send no fields (a `null` body in JSON mode).
+- ACL checks send only `clientid`, `topic`, and `acc`.
 
-The JWT backend reads the bearer token from the MQTT username. The MQTT
-password is ignored. Every backend request includes:
+More examples are in [`docker-tests/conf.d`](docker-tests/conf.d).
 
-```http
-Authorization: Bearer eyJhbGciOi...
-```
+## Security
 
-Authentication sends no parameters, so its JSON body is `null`. An ACL check
-sends only the client ID, topic, and access value because identity comes from
-the bearer token:
+- Failures deny access: backend errors, timeouts, and malformed responses.
+  Invalid configuration stops the broker from starting.
+- Passwords are hashed before they are used as cache keys.
+- `debug` logging can include request details. Use `info` or above in
+  production.
+- `unsafe` Rust is confined to the C boundary (`src/lib.rs`, `src/config.rs`,
+  `src/ffi.rs`), and `make audit` enforces it.
 
-```json
-{
-  "clientid": "device-01",
-  "topic": "sensors/temperature",
-  "acc": 2
-}
-```
+Please report vulnerabilities privately through
+[GitHub security advisories](https://github.com/ad84/mosquitto-rust-auth/security/advisories/new)
+rather than in a public issue.
 
-In form mode the ACL body is:
+## How it was built
 
-```text
-clientid=device-01&topic=sensors%2Ftemperature&acc=2
-```
+This project is also an experiment. I work mostly in Go and TypeScript these
+days. C isn't new to me: I spent a long stretch writing embedded C for ARM and
+C51, so the C shim and the ABI boundary were built and reviewed on familiar
+ground. Rust was the unknown. I wanted to see whether AI-assisted, test-driven
+development could produce a security-sensitive component in a language I
+barely knew.
 
-`jwt_params_mode` and `jwt_response_mode` otherwise behave exactly like their
-HTTP equivalents described above. In particular, form mode requires `POST` or
-`PUT`, while JSON mode can be used with `POST`, `PUT`, or `GET`.
+AI wrote much of the Rust. I set the design, the tests, and the constraints,
+and reviewed what went in. [`AGENTS.md`](AGENTS.md) holds the rules the coding
+agents worked to.
 
-`jwt_user_agent` sets the ordinary HTTP `User-Agent` header; it is not part of
-the JWT and does not replace the `Authorization` header. It is useful when the
-authorization service uses the User-Agent for routing, metrics, or identifying
-this Mosquitto client. The default and sanitization behavior are the same as
-`http_user_agent`. For example, `auth_opt_jwt_user_agent mqtt-jwt-client/1.0`
-sends `User-Agent: mqtt-jwt-client/1.0` alongside the bearer header.
+- **Tests first.** Unit tests and a Docker integration matrix pinned down the
+  behaviour, so correctness never depended on my Rust intuition.
+- **Guardrails over trust.** `unsafe` is denied outside the FFI boundary, every
+  unsafe operation carries a `// SAFETY:` justification, Clippy runs with
+  warnings denied, and release builds keep overflow checks on.
+- **Code that explains itself.** Comments focus on *why*: ownership,
+  concurrency, shutdown ordering, and what crosses the C boundary, so a Go or
+  TypeScript developer can follow it.
 
-When `jwt_superuser_uri` is configured, it receives the bearer header and no
-parameters (`null` in JSON mode). A grant short-circuits the ACL check, a reject
-continues to `jwt_aclcheck_uri`, and an error denies access. It shares the JWT
-backend's method, parameter mode, response mode, TLS settings, timeout, and
-User-Agent.
-
-## Integration tests
-
-Run one Docker scenario or the complete matrix:
+## Development
 
 ```sh
-make scenario SCENARIO=plain
-make scenarios
+make test                       # unit tests
+make audit                      # rustfmt, Clippy, tests, unsafe-code audit
+make scenario SCENARIO=plain    # one Docker integration scenario
+make scenarios                  # the full integration matrix
+make playground                 # broker + Node-RED HTTP backend demo
 ```
 
-The matrix covers files, HTTP, JWT, caching, broker TLS/mTLS, WebSockets,
-backend TLS, and fail-closed backend errors. Test certificates are generated in
-a temporary directory by the scenario runner.
-
-For a manual HTTP-backend demo with Node-RED:
-
-```sh
-make playground
-```
-
-More usage details are in [`playground/README.md`](playground/README.md).
-
-## Security notes
-
-- The C ABI and raw-pointer surface is limited to `src/lib.rs`, `src/config.rs`,
-  and `src/ffi.rs`; `make audit` enforces that boundary.
-- Backend errors and malformed responses deny access.
-- Passwords are hashed before they are included in cache keys.
-- Debug logging redacts bearer tokens, but it can include request metadata and
-  payload previews. Use `info` or a higher level in production.
+The integration scenarios generate their own test certificates. The playground
+is described in [`playground/README.md`](playground/README.md).
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)
